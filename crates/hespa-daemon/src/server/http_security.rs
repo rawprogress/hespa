@@ -201,3 +201,155 @@ pub(crate) fn check_daemon_http_security(
         "missing or invalid daemon auth token",
     ))
 }
+
+/// Property tests for the CSWSH / DNS-rebinding guard: arbitrary `Origin` and `Host`
+/// headers never panic, parsed hosts are always plain authorities, and a foreign origin
+/// is never accepted.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn headers(origin: Option<&str>, host: Option<&str>) -> Option<HeaderMap> {
+        let mut map = HeaderMap::new();
+        if let Some(origin) = origin {
+            map.insert(header::ORIGIN, HeaderValue::from_str(origin).ok()?);
+        }
+        if let Some(host) = host {
+            map.insert(header::HOST, HeaderValue::from_str(host).ok()?);
+        }
+        Some(map)
+    }
+
+    /// DNS names, IPv4 literals and bracketed IPv6 literals, in mixed case.
+    fn host() -> impl Strategy<Value = String> {
+        prop_oneof![
+            "[a-zA-Z][a-zA-Z0-9-]{0,10}(\\.[a-zA-Z][a-zA-Z0-9-]{0,10}){0,3}",
+            (any::<u8>(), any::<u8>(), any::<u8>(), any::<u8>())
+                .prop_map(|(a, b, c, d)| format!("{a}.{b}.{c}.{d}")),
+            any::<[u16; 8]>().prop_map(|s| format!(
+                "[{}]",
+                std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
+            )),
+            Just("localhost".to_owned()),
+            Just("LocalHost".to_owned()),
+            Just("[::1]".to_owned()),
+            Just("127.0.0.1".to_owned()),
+        ]
+    }
+
+    fn authority(host: &str, port: Option<u16>) -> String {
+        port.map_or_else(|| host.to_owned(), |p| format!("{host}:{p}"))
+    }
+
+    /// Characters that make header parsers interesting.
+    fn noisy() -> impl Strategy<Value = String> {
+        proptest::collection::vec(
+            prop_oneof![
+                Just(':'), Just('/'), Just('['), Just(']'), Just('@'), Just('#'),
+                Just('?'), Just('.'), Just(' '), Just('\t'), Just('%'),
+                proptest::char::range('0', '9'),
+                proptest::char::range('a', 'z'),
+                any::<char>(),
+            ],
+            0..40,
+        )
+        .prop_map(|chars| chars.into_iter().collect())
+    }
+
+    fn bare(host: &str) -> String {
+        host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
+    }
+
+    proptest! {
+        #[test]
+        fn parsers_never_panic_and_yield_plain_hosts(raw in noisy(), scheme in prop_oneof![
+            Just(""), Just("http://"), Just("https://"), Just("ws://")
+        ]) {
+            let origin = format!("{scheme}{raw}");
+            if let Some((host, port, default_port)) = parse_origin(&origin) {
+                prop_assert!(default_port == 80 || default_port == 443);
+                prop_assert!(!host.is_empty());
+                prop_assert!(!host.contains(['/', '?', '#', '@']));
+                prop_assert!(!host.chars().any(char::is_whitespace));
+                prop_assert!(port.is_some());
+            }
+            if let Some((host, _)) = parse_authority(&raw, None) {
+                prop_assert!(!host.is_empty());
+                prop_assert!(!host.contains(['/', '?', '#', '@']));
+                prop_assert!(!host.chars().any(char::is_whitespace));
+                prop_assert_eq!(host.to_ascii_lowercase(), host);
+            }
+            if let Some(map) = headers(Some(&origin), Some(&raw)) {
+                let _ = validate_origin_header(&map, false);
+                let _ = validate_origin_header(&map, true);
+            }
+        }
+
+        #[test]
+        fn origin_round_trips(host in host(), port in proptest::option::of(any::<u16>()), tls in any::<bool>()) {
+            let scheme = if tls { "https" } else { "http" };
+            let origin = format!("{scheme}://{}", authority(&host, port));
+            let (parsed_host, parsed_port, default_port) = parse_origin(&origin).unwrap();
+            prop_assert_eq!(parsed_host, bare(&host));
+            prop_assert_eq!(default_port, if tls { 443 } else { 80 });
+            prop_assert_eq!(parsed_port, Some(port.unwrap_or(default_port)));
+        }
+
+        #[test]
+        fn same_origin_is_accepted(host in host(), port in proptest::option::of(any::<u16>()), tls in any::<bool>()) {
+            let scheme = if tls { "https" } else { "http" };
+            let default_port = if tls { 443 } else { 80 };
+            let origin = format!("{scheme}://{}", authority(&host, port));
+            // The browser omits the default port from `Origin`; `Host` may or may not carry it.
+            let host_port = port.or(Some(default_port));
+            let map = headers(Some(&origin), Some(&authority(&host.to_ascii_uppercase(), host_port))).unwrap();
+            prop_assert!(validate_origin_header(&map, false).is_ok());
+        }
+
+        #[test]
+        fn foreign_origin_is_rejected(
+            origin_host in host(),
+            req_host in host(),
+            origin_port in proptest::option::of(any::<u16>()),
+            req_port in proptest::option::of(any::<u16>()),
+        ) {
+            let origin = format!("http://{}", authority(&origin_host, origin_port));
+            let map = headers(Some(&origin), Some(&authority(&req_host, req_port))).unwrap();
+            let same_port = origin_port.unwrap_or(80) == req_port.unwrap_or(80);
+            let same_host = bare(&origin_host) == bare(&req_host)
+                || (is_loopback_host(&bare(&origin_host)) && is_loopback_host(&bare(&req_host)));
+            let ok = validate_origin_header(&map, false).is_ok();
+            prop_assert_eq!(ok, same_host && same_port);
+
+            // Without a `Host` header only loopback origins pass.
+            let map = headers(Some(&origin), None).unwrap();
+            prop_assert_eq!(
+                validate_origin_header(&map, false).is_ok(),
+                is_loopback_host(&bare(&origin_host))
+            );
+            // Loopback-only endpoints never accept a non-loopback origin.
+            let map = headers(Some(&origin), Some(&authority(&origin_host, origin_port))).unwrap();
+            if !is_loopback_host(&bare(&origin_host)) {
+                prop_assert!(validate_origin_header(&map, true).is_err());
+            }
+        }
+
+        #[test]
+        fn userinfo_and_paths_never_smuggle_a_loopback_origin(
+            evil in "[a-z]{1,10}\\.(com|net|org)",
+            trick in prop_oneof![
+                Just("{evil}@localhost"), Just("localhost@{evil}"), Just("{evil}#.localhost"),
+                Just("{evil}/localhost"), Just("localhost.{evil}"), Just("{evil}?localhost"),
+                Just("{evil}%2elocalhost"), Just("127.0.0.1.{evil}"),
+            ],
+        ) {
+            let origin = format!("http://{}", trick.replace("{evil}", &evil));
+            let map = headers(Some(&origin), None).unwrap();
+            prop_assert!(validate_origin_header(&map, false).is_err());
+            let map = headers(Some(&origin), Some("localhost")).unwrap();
+            prop_assert!(validate_origin_header(&map, false).is_err());
+        }
+    }
+}
