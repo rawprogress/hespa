@@ -38,7 +38,7 @@ use crate::notify::{Notification, Notifier};
 use crate::remote::RemoteAccess;
 
 mod bots_sessions;
-mod channel_send;
+pub(crate) mod channel_send;
 mod endpoint_bots;
 pub(crate) use channel_send::ChannelSendWaiter;
 mod engine_events;
