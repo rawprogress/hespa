@@ -365,7 +365,7 @@ async fn forked_claude_session_resumes_its_own_transcript_after_restart() {
     );
     let (_bot, main) = mgr.create_bot(&bot_spec(&tmp)).unwrap();
     store.mark_engine_started(main.id).unwrap();
-    let fork = mgr.fork_session(main.id, "fork").unwrap();
+    let fork = mgr.fork_session(main.id, "fork", None).unwrap();
     let parent_engine_id = store.get_session(main.id).unwrap().engine_session_id;
 
     let mut bcast = mgr.subscribe();

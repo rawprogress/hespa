@@ -1111,16 +1111,24 @@ pub(in crate::ui) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &A
             );
         }
         Modal::DiffView {
+            session_id,
             title,
             diff,
             scroll,
             selected_file,
-            review_comments,
             typing_comment,
             comment_input,
             ..
         } => {
             let inner = workspace_canvas_inner(frame, area, t);
+            let draft = state.review_drafts.get(session_id);
+            let comment_count = draft.map_or(0, |d| d.comments.len());
+            let is_seen = |f: &hespa_proto::WorktreeDiffFile| {
+                draft.is_some_and(|d| {
+                    d.is_seen(&f.path, &hespa_proto::review_patch_fingerprint(&f.patch))
+                })
+            };
+            let seen_count = state.diff_files.iter().filter(|f| is_seen(f)).count();
             state.last_diff_file_hits.borrow_mut().clear();
             let has_files = !state.diff_files.is_empty();
             let active_file = state
@@ -1184,11 +1192,16 @@ pub(in crate::ui) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &A
                     let is_sel = i == *selected_file;
                     let bg = if is_sel { t.surface_active } else { t.surface };
                     let short = f.path.rsplit('/').next().unwrap_or(&f.path);
+                    let seen = is_seen(f);
                     tree_lines.push(
                         Line::from(vec![
                             Span::styled(
-                                if is_sel { "▎ " } else { "  " },
+                                if is_sel { "▎" } else { " " },
                                 Style::default().fg(t.text).bg(bg),
+                            ),
+                            Span::styled(
+                                if seen { "✓" } else { " " },
+                                Style::default().fg(t.success).bg(bg),
                             ),
                             Span::styled(
                                 format!("[{}] ", f.status),
@@ -1249,8 +1262,8 @@ pub(in crate::ui) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &A
                 ),
                 Span::styled(
                     format!(
-                        "  ({line_count} lines · {} comments{})",
-                        review_comments.len(),
+                        "  ({line_count} lines · {comment_count} comments · {seen_count}/{} seen{})",
+                        state.diff_files.len(),
                         state
                             .diff_pr_url
                             .as_deref()
@@ -1275,8 +1288,11 @@ pub(in crate::ui) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &A
                         Style::default().fg(t.text_muted)
                     };
                     let short = f.path.rsplit('/').next().unwrap_or(&f.path);
-                    let chip =
-                        format!(" [{}] {short} +{} -{} ", f.status, f.additions, f.deletions);
+                    let mark = if is_seen(f) { "✓" } else { "" };
+                    let chip = format!(
+                        " {mark}[{}] {short} +{} -{} ",
+                        f.status, f.additions, f.deletions
+                    );
                     let w = UnicodeWidthStr::width(chip.as_str()) as u16;
                     file_hits.push((
                         Rect {
@@ -1369,7 +1385,7 @@ pub(in crate::ui) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &A
             let hint = if *typing_comment {
                 "Enter add review comment   Esc cancel"
             } else {
-                "[/] file  c note  x req  p open-PR  r rebase-merge  m merge  d discard"
+                "[/] file  v seen  c note  u undo note  x req  p PR  r rebase-merge  m merge  d discard"
             };
             frame.render_widget(Paragraph::new(modal_hint(hint, t)), layout[3]);
         }

@@ -17,6 +17,7 @@ pub mod hub;
 pub mod identity;
 pub mod kanban_ship;
 pub mod memory_view;
+pub mod message_actions;
 pub(crate) use events::steer_outcome_toast;
 pub mod modals;
 pub mod pager;
@@ -25,6 +26,7 @@ pub mod selection;
 pub mod tasks;
 #[cfg(test)]
 mod tests;
+pub mod tool_diff;
 pub mod update;
 pub mod v5_parsers;
 
@@ -333,6 +335,9 @@ pub struct AppState {
     pub playbook_progress: Option<PlaybookIngestProgress>,
     pub playbook_consult: Option<(String, String, String, Vec<PlaybookSearchHit>)>,
     pub diff_files: Vec<WorktreeDiffFile>,
+    /// Unsent diff reviews per session (comments, summary, files marked seen), stored by
+    /// the daemon and shared with the Web PWA.
+    pub review_drafts: HashMap<Uuid, hespa_proto::ReviewDraft>,
     pub diff_branch: String,
     pub diff_base_branch: String,
     pub diff_pr_url: Option<String>,
@@ -430,6 +435,9 @@ pub struct AppState {
     /// Tool card last clicked or toggled: the target of `o` / Enter in the chat pane and of
     /// `/output` (opens the full-output pager).
     pub selected_tool_id: Option<String>,
+    /// Parent of a fork requested from the message actions: the new thread is opened
+    /// when the daemon announces it.
+    pub pending_fork_parent: Option<Uuid>,
     pub initial_bots_loaded: bool,
 
     /// Layout metrics updated during rendering for accurate mouse hit-testing and scroll clamping.
@@ -622,6 +630,7 @@ impl AppState {
             playbook_progress: None,
             playbook_consult: None,
             diff_files: Vec::new(),
+            review_drafts: HashMap::new(),
             diff_branch: String::new(),
             diff_base_branch: String::new(),
             diff_pr_url: None,
@@ -680,6 +689,7 @@ impl AppState {
             last_key_at: None,
             auto_focus_checked_id: None,
             selected_tool_id: None,
+            pending_fork_parent: None,
             initial_bots_loaded: demo_mode,
             last_terminal_size: Cell::new((0, 0)),
             last_header_area: Cell::new(Rect::default()),

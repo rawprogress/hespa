@@ -63,8 +63,20 @@ pub(super) async fn dispatch_frame(
             .await
             .map(|_| None)
             .map_err(|e| e.to_string()),
-        ClientFrame::ForkSession { session_id, title } => manager
-            .fork_session(session_id, &title)
+        ClientFrame::ForkSession {
+            session_id,
+            title,
+            at_seq,
+        } => manager
+            .fork_session(session_id, &title, at_seq)
+            .map(|_| None)
+            .map_err(|e| e.to_string()),
+        ClientFrame::GetReviewDraft { session_id } => manager
+            .review_draft(session_id)
+            .map(|draft| Some(ServerFrame::ReviewDraft { session_id, draft }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::SaveReviewDraft { session_id, draft } => manager
+            .save_review_draft(session_id, &draft)
             .map(|_| None)
             .map_err(|e| e.to_string()),
         ClientFrame::RenameSession { session_id, title } => manager

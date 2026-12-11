@@ -207,7 +207,6 @@ fn renders_v03_memory_audit_rooms_rewind_diff_create_job_and_library_modals_clea
         diff: "@@ -1,2 +1,2 @@\n-old_call()\n+new_call()".to_owned(),
         scroll: 0,
         selected_file: 0,
-        review_comments: Vec::new(),
         typing_comment: false,
         comment_input: String::new(),
     };

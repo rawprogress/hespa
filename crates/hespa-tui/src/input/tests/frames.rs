@@ -903,7 +903,6 @@ async fn playbooks_epic_and_diff_review_emit_protocol_v5_frames() {
         diff: "+pub fn ok() {}".to_owned(),
         scroll: 0,
         selected_file: 0,
-        review_comments: Vec::new(),
         typing_comment: false,
         comment_input: String::new(),
     };

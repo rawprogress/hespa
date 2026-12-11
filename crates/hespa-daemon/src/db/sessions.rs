@@ -3,8 +3,8 @@
 
 use chrono::{DateTime, Utc};
 use hespa_proto::{
-    Attachment, Checkpoint, ContextUsage, EventPayload, InboxMode, ParkKind, SearchHit, Session,
-    SessionEvent, SessionKind, SessionPark, SessionStatus,
+    Attachment, Checkpoint, ContextUsage, EventPayload, InboxMode, ParkKind, ReviewDraft,
+    SearchHit, Session, SessionEvent, SessionKind, SessionPark, SessionStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -284,6 +284,166 @@ impl Store {
             ],
         )?;
         Ok(forked)
+    }
+
+    /// Creates a thread forked from `parent_session_id` at event `at_seq`: it copies the
+    /// parent's events up to and including `at_seq` (keeping their sequence numbers and
+    /// search index) and starts a fresh engine conversation (no native engine fork, which
+    /// would also carry the later messages). `fork_context` is handed to the engine with
+    /// the fork's first message (see [`Self::take_fork_context`]).
+    pub fn create_forked_session_at(
+        &self,
+        parent_session_id: Uuid,
+        title: &str,
+        at_seq: i64,
+        fork_context: &str,
+    ) -> Result<Session, DbError> {
+        let parent = self.get_session(parent_session_id)?;
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let clean_title = title.trim();
+        let final_title = if clean_title.is_empty() {
+            format!("Fork of {} at #{at_seq}", parent.title)
+        } else {
+            clean_title.to_owned()
+        };
+        let mut forked = Session {
+            context: None,
+            id: Uuid::new_v4(),
+            bot_id: parent.bot_id,
+            kind: SessionKind::Thread,
+            engine_session_id: Uuid::new_v4(),
+            title: final_title,
+            status: SessionStatus::Idle,
+            parent_id: Some(parent.id),
+            worktree_path: parent.worktree_path.clone(),
+            unread_count: 0,
+            parked: None,
+            last_seq: 0,
+            pinned: false,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+        };
+        let new_id = forked.id.to_string();
+        let parent_id = parent.id.to_string();
+
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO sessions (id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, fork_context, unread_count, last_seq, engine_started, pinned, archived, created_at, updated_at)
+             VALUES (?1, ?2, 'thread', ?3, ?4, 'idle', ?5, ?6, ?7, 0, 0, 0, 0, 0, ?8, ?8)",
+            params![
+                new_id,
+                forked.bot_id.to_string(),
+                forked.engine_session_id.to_string(),
+                forked.title,
+                parent_id,
+                forked.worktree_path,
+                fork_context,
+                now_str,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO events (session_id, seq, ts, payload_json, event_kind)
+             SELECT ?1, seq, ts, payload_json, event_kind FROM events
+              WHERE session_id = ?2 AND seq <= ?3 ORDER BY seq",
+            params![new_id, parent_id, at_seq],
+        )?;
+        tx.execute(
+            "INSERT INTO events_fts (session_id, bot_id, seq, ts, content)
+             SELECT ?1, bot_id, seq, ts, content FROM events_fts
+              WHERE session_id = ?2 AND seq <= ?3",
+            params![new_id, parent_id, at_seq],
+        )?;
+        let last_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ?1",
+            params![new_id],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "UPDATE sessions SET last_seq = ?1 WHERE id = ?2",
+            params![last_seq, new_id],
+        )?;
+        tx.commit()?;
+        forked.last_seq = last_seq;
+        Ok(forked)
+    }
+
+    /// The conversation a "fork from here" thread still has to hand to its engine, if any.
+    pub fn fork_context(&self, session_id: Uuid) -> Result<Option<String>, DbError> {
+        let conn = self.lock_conn();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT fork_context FROM sessions WHERE id = ?1",
+                params![session_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(DbError::SessionNotFound(session_id))?;
+        Ok(raw.filter(|s| !s.trim().is_empty()))
+    }
+
+    /// Clears the fork context once it reached the engine.
+    pub fn clear_fork_context(&self, session_id: Uuid) -> Result<(), DbError> {
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE sessions SET fork_context = NULL WHERE id = ?1",
+            params![session_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// The unsent diff review of a session (empty when there is none).
+    pub fn review_draft(&self, session_id: Uuid) -> Result<ReviewDraft, DbError> {
+        let conn = self.lock_conn();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT draft_json FROM review_drafts WHERE session_id = ?1",
+                params![session_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw.map_or_else(ReviewDraft::default, |json| {
+            crate::config_validate::parse_stored_or_default(
+                "hespa.db",
+                &format!("review_drafts.{session_id}"),
+                &json,
+            )
+        }))
+    }
+
+    /// Stores the unsent diff review of a session (an empty draft deletes it) and
+    /// returns it as stored (with `updated_at`).
+    pub fn save_review_draft(
+        &self,
+        session_id: Uuid,
+        draft: &ReviewDraft,
+    ) -> Result<ReviewDraft, DbError> {
+        let _ = self.get_session(session_id)?;
+        let conn = self.lock_conn();
+        if draft.is_empty() {
+            conn.execute(
+                "DELETE FROM review_drafts WHERE session_id = ?1",
+                params![session_id.to_string()],
+            )?;
+            return Ok(ReviewDraft::default());
+        }
+        let now = Utc::now();
+        let stored = ReviewDraft {
+            updated_at: Some(now),
+            ..draft.clone()
+        };
+        conn.execute(
+            "INSERT INTO review_drafts (session_id, draft_json, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(session_id) DO UPDATE SET draft_json = excluded.draft_json, updated_at = excluded.updated_at",
+            params![
+                session_id.to_string(),
+                serde_json::to_string(&stored)?,
+                now.to_rfc3339()
+            ],
+        )?;
+        Ok(stored)
     }
 
     pub fn fork_from_engine_session_id(&self, session_id: Uuid) -> Result<Option<Uuid>, DbError> {

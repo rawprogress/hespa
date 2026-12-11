@@ -816,262 +816,25 @@ pub(super) async fn handle_v03_modal_key(
             diff,
             scroll,
             selected_file,
-            mut review_comments,
             typing_comment,
-            mut comment_input,
+            comment_input,
         } => {
-            if typing_comment {
-                match key.code {
-                    KeyCode::Enter => {
-                        let body = comment_input.trim().to_owned();
-                        if !body.is_empty() {
-                            let file_path = state
-                                .diff_files
-                                .get(selected_file)
-                                .map_or_else(|| "worktree".to_owned(), |f| f.path.clone());
-                            review_comments.push(hespa_proto::DiffReviewComment {
-                                file: file_path,
-                                line: Some(u32::from(scroll) + 1),
-                                body,
-                            });
-                            state.status_banner = Some(format!(
-                                "Added review comment ({} queued — press x to Request Changes)",
-                                review_comments.len()
-                            ));
-                        }
-                        state.modal = Modal::DiffView {
-                            session_id,
-                            task_id,
-                            title,
-                            diff,
-                            scroll,
-                            selected_file,
-                            review_comments,
-                            typing_comment: false,
-                            comment_input: String::new(),
-                        };
-                    }
-                    KeyCode::Backspace => {
-                        comment_input.pop();
-                        state.modal = Modal::DiffView {
-                            session_id,
-                            task_id,
-                            title,
-                            diff,
-                            scroll,
-                            selected_file,
-                            review_comments,
-                            typing_comment: true,
-                            comment_input,
-                        };
-                    }
-                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        comment_input.push(c);
-                        state.modal = Modal::DiffView {
-                            session_id,
-                            task_id,
-                            title,
-                            diff,
-                            scroll,
-                            selected_file,
-                            review_comments,
-                            typing_comment: true,
-                            comment_input,
-                        };
-                    }
-                    _ => {}
-                }
-                return;
-            }
-
-            let active_patch = state
-                .diff_files
-                .get(selected_file)
-                .map_or(diff.as_str(), |f| f.patch.as_str());
-            let total_lines = active_patch.lines().count().min(u16::MAX as usize) as u16;
-            let file_count = state.diff_files.len();
-            match key.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    state.modal = Modal::DiffView {
-                        session_id,
-                        task_id,
-                        title,
-                        diff,
-                        scroll: scroll.saturating_sub(1),
-                        selected_file,
-                        review_comments,
-                        typing_comment: false,
-                        comment_input,
-                    };
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    state.modal = Modal::DiffView {
-                        session_id,
-                        task_id,
-                        title,
-                        diff,
-                        scroll: scroll.saturating_add(1).min(total_lines.saturating_sub(1)),
-                        selected_file,
-                        review_comments,
-                        typing_comment: false,
-                        comment_input,
-                    };
-                }
-                KeyCode::PageUp => {
-                    state.modal = Modal::DiffView {
-                        session_id,
-                        task_id,
-                        title,
-                        diff,
-                        scroll: scroll.saturating_sub(12),
-                        selected_file,
-                        review_comments,
-                        typing_comment: false,
-                        comment_input,
-                    };
-                }
-                KeyCode::PageDown => {
-                    state.modal = Modal::DiffView {
-                        session_id,
-                        task_id,
-                        title,
-                        diff,
-                        scroll: scroll.saturating_add(12).min(total_lines.saturating_sub(1)),
-                        selected_file,
-                        review_comments,
-                        typing_comment: false,
-                        comment_input,
-                    };
-                }
-                KeyCode::Char('[') | KeyCode::Left if file_count > 1 => {
-                    let prev = (selected_file + file_count - 1) % file_count;
-                    state.modal = Modal::DiffView {
-                        session_id,
-                        task_id,
-                        title,
-                        diff,
-                        scroll: 0,
-                        selected_file: prev,
-                        review_comments,
-                        typing_comment: false,
-                        comment_input,
-                    };
-                }
-                KeyCode::Char(']') | KeyCode::Right | KeyCode::Tab if file_count > 1 => {
-                    let next = (selected_file + 1) % file_count;
-                    state.modal = Modal::DiffView {
-                        session_id,
-                        task_id,
-                        title,
-                        diff,
-                        scroll: 0,
-                        selected_file: next,
-                        review_comments,
-                        typing_comment: false,
-                        comment_input,
-                    };
-                }
-                KeyCode::Char('c') => {
-                    state.modal = Modal::DiffView {
-                        session_id,
-                        task_id,
-                        title,
-                        diff,
-                        scroll,
-                        selected_file,
-                        review_comments,
-                        typing_comment: true,
-                        comment_input: String::new(),
-                    };
-                }
-                KeyCode::Char('x') if !review_comments.is_empty() => {
-                    if state.demo_mode {
-                        state.status_banner = Some(format!(
-                            "Sent {} review comments (demo)",
-                            review_comments.len()
-                        ));
-                        state.modal = Modal::None;
-                    } else if let Some(tx) = client_tx {
-                        let n = review_comments.len();
-                        let _ = tx
-                            .send(ClientFrame::SubmitReviewComments {
-                                session_id,
-                                task_id,
-                                comments: review_comments,
-                                summary: String::new(),
-                            })
-                            .await;
-                        state.status_banner =
-                            Some(format!("Requested changes with {n} review comment(s)"));
-                        state.modal = Modal::None;
-                    }
-                }
-                KeyCode::Char('p') => {
-                    if state.demo_mode {
-                        state.status_banner = Some("Opened GitHub PR (demo)".to_owned());
-                    } else if let Some(tx) = client_tx {
-                        let _ = tx
-                            .send(ClientFrame::OpenWorktreePr {
-                                session_id,
-                                task_id,
-                                title: None,
-                                body: None,
-                            })
-                            .await;
-                        state.status_banner =
-                            Some("Pushing branch & opening GitHub PR…".to_owned());
-                    }
-                }
-                KeyCode::Char('r') => {
-                    if state.demo_mode {
-                        state.status_banner = Some("Worktree rebased & merged (demo)".to_owned());
-                        state.modal = Modal::None;
-                    } else if let Some(tx) = client_tx {
-                        let _ = tx
-                            .send(ClientFrame::WorktreeAction {
-                                session_id,
-                                action: WorktreeActionKind::RebaseMerge,
-                            })
-                            .await;
-                        state.status_banner = Some("Rebasing & merging worktree…".to_owned());
-                        state.modal = Modal::None;
-                    }
-                }
-                KeyCode::Char('m') => {
-                    if state.demo_mode {
-                        state.status_banner = Some("Worktree merged".to_owned());
-                        state.modal = Modal::None;
-                    } else if let Some(tx) = client_tx {
-                        let _ = tx
-                            .send(ClientFrame::WorktreeAction {
-                                session_id,
-                                action: WorktreeActionKind::Merge,
-                            })
-                            .await;
-                        state.status_banner = Some("Merging worktree…".to_owned());
-                        state.modal = Modal::None;
-                    }
-                }
-                KeyCode::Char('d') => {
-                    if state.demo_mode {
-                        state.status_banner = Some("Worktree discarded".to_owned());
-                        state.modal = Modal::None;
-                    } else if let Some(tx) = client_tx {
-                        let _ = tx
-                            .send(ClientFrame::WorktreeAction {
-                                session_id,
-                                action: WorktreeActionKind::Discard,
-                            })
-                            .await;
-                        state.status_banner = Some("Discarding worktree…".to_owned());
-                        state.modal = Modal::None;
-                    }
-                }
-                KeyCode::Char('q') => {
-                    state.modal = Modal::None;
-                }
-                _ => {}
-            }
+            handle_diff_view_key(
+                DiffViewState {
+                    session_id,
+                    task_id,
+                    title,
+                    diff,
+                    scroll,
+                    selected_file,
+                    typing_comment,
+                    comment_input,
+                },
+                key,
+                state,
+                client_tx,
+            )
+            .await;
         }
         Modal::Library { selected, mode } => {
             handle_library_modal_key(selected, mode, key, state, client_tx).await;
@@ -3037,4 +2800,281 @@ async fn handle_knowledge_modal_key_inner(
             }
         }
     }
+}
+
+/// Fields of `Modal::DiffView` while one key is handled.
+struct DiffViewState {
+    session_id: Uuid,
+    task_id: Option<Uuid>,
+    title: String,
+    diff: String,
+    scroll: u16,
+    selected_file: usize,
+    typing_comment: bool,
+    comment_input: String,
+}
+
+impl DiffViewState {
+    fn into_modal(self) -> Modal {
+        Modal::DiffView {
+            session_id: self.session_id,
+            task_id: self.task_id,
+            title: self.title,
+            diff: self.diff,
+            scroll: self.scroll,
+            selected_file: self.selected_file,
+            typing_comment: self.typing_comment,
+            comment_input: self.comment_input,
+        }
+    }
+}
+
+/// Changes the session's review draft and stores it in the daemon (kept locally in
+/// demo mode).
+async fn update_review_draft(
+    session_id: Uuid,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+    change: impl FnOnce(&mut hespa_proto::ReviewDraft),
+) {
+    let draft = state.review_drafts.entry(session_id).or_default();
+    change(draft);
+    let snapshot = draft.clone();
+    if snapshot.is_empty() {
+        state.review_drafts.remove(&session_id);
+    }
+    if !state.demo_mode
+        && let Some(tx) = client_tx
+    {
+        let _ = tx
+            .send(ClientFrame::SaveReviewDraft {
+                session_id,
+                draft: snapshot,
+            })
+            .await;
+    }
+}
+
+async fn handle_diff_view_key(
+    mut view: DiffViewState,
+    key: KeyEvent,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let session_id = view.session_id;
+    if view.typing_comment {
+        match key.code {
+            KeyCode::Enter => {
+                let body = view.comment_input.trim().to_owned();
+                if !body.is_empty() {
+                    let file = state
+                        .diff_files
+                        .get(view.selected_file)
+                        .map_or_else(|| "worktree".to_owned(), |f| f.path.clone());
+                    let line = Some(u32::from(view.scroll) + 1);
+                    update_review_draft(session_id, state, client_tx, |d| {
+                        d.comments.push(hespa_proto::ReviewDraftComment {
+                            file,
+                            line,
+                            side: hespa_proto::ReviewSide::New,
+                            body,
+                        });
+                    })
+                    .await;
+                    let n = state
+                        .review_drafts
+                        .get(&session_id)
+                        .map_or(0, |d| d.comments.len());
+                    state.status_banner = Some(format!(
+                        "Added review comment ({n} in the draft — x sends them, u removes the last)"
+                    ));
+                }
+                view.typing_comment = false;
+                view.comment_input.clear();
+            }
+            KeyCode::Esc => {
+                view.typing_comment = false;
+                view.comment_input.clear();
+            }
+            KeyCode::Backspace => {
+                view.comment_input.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                view.comment_input.push(c);
+            }
+            _ => {}
+        }
+        state.modal = view.into_modal();
+        return;
+    }
+
+    let active_patch = state
+        .diff_files
+        .get(view.selected_file)
+        .map_or(view.diff.as_str(), |f| f.patch.as_str());
+    let total_lines = active_patch.lines().count().min(u16::MAX as usize) as u16;
+    let file_count = state.diff_files.len();
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            view.scroll = view.scroll.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            view.scroll = view
+                .scroll
+                .saturating_add(1)
+                .min(total_lines.saturating_sub(1));
+        }
+        KeyCode::PageUp => {
+            view.scroll = view.scroll.saturating_sub(12);
+        }
+        KeyCode::PageDown => {
+            view.scroll = view
+                .scroll
+                .saturating_add(12)
+                .min(total_lines.saturating_sub(1));
+        }
+        KeyCode::Char('[') | KeyCode::Left if file_count > 1 => {
+            view.selected_file = (view.selected_file + file_count - 1) % file_count;
+            view.scroll = 0;
+        }
+        KeyCode::Char(']') | KeyCode::Right | KeyCode::Tab if file_count > 1 => {
+            view.selected_file = (view.selected_file + 1) % file_count;
+            view.scroll = 0;
+        }
+        KeyCode::Char('c') => {
+            view.typing_comment = true;
+            view.comment_input.clear();
+        }
+        // Mark the file seen (or unseen again) and move on to the next unseen file.
+        KeyCode::Char('v') => {
+            if let Some(file) = state.diff_files.get(view.selected_file).cloned() {
+                let fingerprint = hespa_proto::review_patch_fingerprint(&file.patch);
+                let mut now_seen = false;
+                update_review_draft(session_id, state, client_tx, |d| {
+                    now_seen = d.toggle_seen(&file.path, &fingerprint);
+                })
+                .await;
+                if now_seen {
+                    let draft = state.review_drafts.get(&session_id);
+                    let next_unseen = (1..file_count)
+                        .map(|off| (view.selected_file + off) % file_count)
+                        .find(|&i| {
+                            state.diff_files.get(i).is_some_and(|f| {
+                                !draft.is_some_and(|d| {
+                                    d.is_seen(
+                                        &f.path,
+                                        &hespa_proto::review_patch_fingerprint(&f.patch),
+                                    )
+                                })
+                            })
+                        });
+                    if let Some(next) = next_unseen {
+                        view.selected_file = next;
+                        view.scroll = 0;
+                    }
+                }
+                state.status_banner = Some(if now_seen {
+                    format!("Marked {} as seen", file.path)
+                } else {
+                    format!("Marked {} as not seen", file.path)
+                });
+            }
+        }
+        KeyCode::Char('u') => {
+            let had = state
+                .review_drafts
+                .get(&session_id)
+                .is_some_and(|d| !d.comments.is_empty());
+            if had {
+                update_review_draft(session_id, state, client_tx, |d| {
+                    d.comments.pop();
+                })
+                .await;
+                state.status_banner = Some("Removed the last review comment".to_owned());
+            }
+        }
+        KeyCode::Char('x') => {
+            let draft = state
+                .review_drafts
+                .get(&session_id)
+                .cloned()
+                .unwrap_or_default();
+            if draft.comments.is_empty() && draft.summary.trim().is_empty() {
+                state.status_banner = Some("Add a review comment first (c on a line)".to_owned());
+            } else if state.demo_mode {
+                state.status_banner = Some(format!(
+                    "Sent {} review comments (demo)",
+                    draft.comments.len()
+                ));
+                state.review_drafts.remove(&session_id);
+                state.modal = Modal::None;
+                return;
+            } else if let Some(tx) = client_tx {
+                let n = draft.comments.len();
+                let _ = tx
+                    .send(ClientFrame::SubmitReviewComments {
+                        session_id,
+                        task_id: view.task_id,
+                        comments: draft.wire_comments(),
+                        summary: draft.summary.trim().to_owned(),
+                    })
+                    .await;
+                state.status_banner = Some(format!("Requested changes with {n} review comment(s)"));
+                state.modal = Modal::None;
+                return;
+            }
+        }
+        KeyCode::Char('p') => {
+            if state.demo_mode {
+                state.status_banner = Some("Opened GitHub PR (demo)".to_owned());
+            } else if let Some(tx) = client_tx {
+                let _ = tx
+                    .send(ClientFrame::OpenWorktreePr {
+                        session_id,
+                        task_id: view.task_id,
+                        title: None,
+                        body: None,
+                    })
+                    .await;
+                state.status_banner = Some("Pushing branch & opening GitHub PR…".to_owned());
+            }
+        }
+        KeyCode::Char(c @ ('r' | 'm' | 'd')) => {
+            let (action, demo_msg, live_msg) = match c {
+                'r' => (
+                    WorktreeActionKind::RebaseMerge,
+                    "Worktree rebased & merged (demo)",
+                    "Rebasing & merging worktree…",
+                ),
+                'm' => (
+                    WorktreeActionKind::Merge,
+                    "Worktree merged",
+                    "Merging worktree…",
+                ),
+                _ => (
+                    WorktreeActionKind::Discard,
+                    "Worktree discarded",
+                    "Discarding worktree…",
+                ),
+            };
+            if state.demo_mode {
+                state.status_banner = Some(demo_msg.to_owned());
+                state.modal = Modal::None;
+                return;
+            } else if let Some(tx) = client_tx {
+                let _ = tx
+                    .send(ClientFrame::WorktreeAction { session_id, action })
+                    .await;
+                state.status_banner = Some(live_msg.to_owned());
+                state.modal = Modal::None;
+                return;
+            }
+        }
+        KeyCode::Char('q') => {
+            state.modal = Modal::None;
+            return;
+        }
+        _ => {}
+    }
+    state.modal = view.into_modal();
 }

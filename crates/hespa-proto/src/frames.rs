@@ -51,6 +51,11 @@ pub enum ClientFrame {
     ForkSession {
         session_id: Uuid,
         title: String,
+        /// Fork from this message: the new thread gets the events up to and including
+        /// `seq` and a fresh engine conversation that receives them as context with its
+        /// first message. `None` forks the whole conversation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_seq: Option<i64>,
     },
     /// Rename an existing thread/session cleanly.
     RenameSession {
@@ -608,6 +613,16 @@ pub enum ClientFrame {
     // Autonomous Coding: File-by-File Code Review, Inline Comments, PR & Epic DAG Planner
     WorktreeDiffFiles {
         session_id: Uuid,
+    },
+    /// Load the unsent diff review of a session (answered with `review_draft`).
+    GetReviewDraft {
+        session_id: Uuid,
+    },
+    /// Store the unsent diff review of a session (an empty draft deletes it). Every
+    /// client gets the new draft as `review_draft`.
+    SaveReviewDraft {
+        session_id: Uuid,
+        draft: ReviewDraft,
     },
     SubmitReviewComments {
         session_id: Uuid,
@@ -1233,6 +1248,12 @@ pub enum ServerFrame {
         session_id: Uuid,
         checkpoint_id: Uuid,
         message: String,
+    },
+    /// The unsent diff review of a session (reply to `get_review_draft`, and broadcast
+    /// whenever it is saved or cleared; an empty draft means none).
+    ReviewDraft {
+        session_id: Uuid,
+        draft: ReviewDraft,
     },
     // Live Audit Trail
     AuditLog {

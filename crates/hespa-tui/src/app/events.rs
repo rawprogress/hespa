@@ -298,7 +298,23 @@ impl AppState {
                         self.scroll_offset = 0;
                     }
                 }
-                if is_new_thread {
+                let is_requested_fork = is_new_thread
+                    && self.pending_fork_parent.is_some()
+                    && self
+                        .sessions_by_bot
+                        .get(&bid)
+                        .and_then(|l| l.iter().find(|s| s.id == sid))
+                        .is_some_and(|s| s.parent_id == self.pending_fork_parent);
+                if is_requested_fork {
+                    self.pending_fork_parent = None;
+                    if let Some(pos) = self.bots.iter().position(|b| b.id == bid) {
+                        self.selected_bot_idx = pos;
+                    }
+                    self.selected_session_id = Some(sid);
+                    self.scroll_offset = 0;
+                    self.reveal_session_in_sidebar(bid, sid);
+                    self.status_banner = Some(format!("Opened fork `{title}`"));
+                } else if is_new_thread {
                     if self.selected_session_id.is_none()
                         && self.active_bot().is_some_and(|b| b.id == bid)
                     {
@@ -592,7 +608,6 @@ impl AppState {
                         diff: output,
                         scroll: 0,
                         selected_file: 0,
-                        review_comments: Vec::new(),
                         typing_comment: false,
                         comment_input: String::new(),
                     };
@@ -867,6 +882,13 @@ impl AppState {
                 self.status_banner = Some(format!("Hook `{id}` {status}: {detail}"));
                 self.last_hook_test = Some((id, ok, detail));
             }
+            ServerFrame::ReviewDraft { session_id, draft } => {
+                if draft.is_empty() {
+                    self.review_drafts.remove(&session_id);
+                } else {
+                    self.review_drafts.insert(session_id, draft);
+                }
+            }
             ServerFrame::WorktreeDiffFiles {
                 session_id,
                 branch,
@@ -899,7 +921,6 @@ impl AppState {
                     diff: combined_diff,
                     scroll: 0,
                     selected_file: 0,
-                    review_comments: Vec::new(),
                     typing_comment: false,
                     comment_input: String::new(),
                 };

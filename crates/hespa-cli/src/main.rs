@@ -404,8 +404,21 @@ async fn main() -> Result<()> {
             body,
         }) => commands_session::run_pr(&ws_url, &session, title, body, json_output).await,
         Some(Commands::Rewind {
-            session, to, yes, ..
-        }) => commands_session::run_rewind(&ws_url, &session, to, yes, json_output).await,
+            session,
+            to,
+            message,
+            yes,
+            ..
+        }) => {
+            let target = match (to, message) {
+                (_, Some(seq)) => Some(commands_session::RewindTarget::Message(seq)),
+                (Some(selector), None) => {
+                    Some(commands_session::RewindTarget::Checkpoint(selector))
+                }
+                (None, None) => None,
+            };
+            commands_session::run_rewind(&ws_url, &session, target, yes, json_output).await
+        }
         Some(Commands::Follow { session, history }) => {
             commands_session::run_follow(&ws_url, &session, history, json_output).await
         }

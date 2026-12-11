@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 28;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 29;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -884,6 +884,25 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             sql.push_str("ALTER TABLE bots ADD COLUMN isolated_profile INTEGER;\n");
         }
         apply_step(conn, 28, &sql)?;
+    }
+
+    if user_version < 29 {
+        // "Fork from here": the conversation up to the fork point, handed to the fork's
+        // fresh engine conversation with its first message (then cleared). Unsent diff
+        // reviews (comments, summary, files marked seen) per session.
+        let cols = table_columns(conn, "sessions")?;
+        let mut sql = String::new();
+        if !cols.contains("fork_context") {
+            sql.push_str("ALTER TABLE sessions ADD COLUMN fork_context TEXT;\n");
+        }
+        sql.push_str(
+            "CREATE TABLE IF NOT EXISTS review_drafts (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                draft_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );\n",
+        );
+        apply_step(conn, 29, &sql)?;
     }
 
     Ok(())

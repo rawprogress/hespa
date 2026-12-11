@@ -339,6 +339,8 @@ pub enum CommandAction {
     OpenCheckpoints,
     OpenTasks,
     OpenToolOutput,
+    MessageActions,
+    EditLastMessage,
     ForkSession,
     SearchHistory,
     OpenMemory,
@@ -498,6 +500,20 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         label: "Full Tool Output",
         shortcut: "/output",
         keywords: "tool output result log pager diff full truncated more lines search copy",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::MessageActions,
+        label: "Message Actions…",
+        shortcut: "m · /msg",
+        keywords: "message copy fork from here rewind to here edit resend branch",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::EditLastMessage,
+        label: "Edit & Resend Last Message",
+        shortcut: "/resend",
+        keywords: "edit resend retry last message prompt correct",
     },
     PaletteCommand {
         category: MenuCategory::Workspace,
@@ -970,8 +986,18 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     },
     SlashCommandDef {
         name: "/fork",
-        tooltip: "Fork session",
+        tooltip: "Fork session ([#seq] [title]: from a message)",
         takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/msg",
+        tooltip: "Message actions ([#seq]: copy · fork · rewind · edit)",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/resend",
+        tooltip: "Edit & resend the last message",
+        takes_arg: false,
     },
     SlashCommandDef {
         name: "/pin",
@@ -1015,8 +1041,8 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     },
     SlashCommandDef {
         name: "/rewind",
-        tooltip: "Restore git checkpoint",
-        takes_arg: false,
+        tooltip: "Restore git checkpoint ([#seq]: to a message)",
+        takes_arg: true,
     },
     SlashCommandDef {
         name: "/library",
@@ -1327,6 +1353,10 @@ pub enum SlashCommand {
     NewThread(String),
     WorktreeThread(String),
     ForkSession(String),
+    /// `/msg [#seq]`: actions for a message (default: the newest).
+    MessageActions(Option<i64>),
+    /// `/resend`: put the last user message back into the composer.
+    EditLastMessage,
     PinSession,
     ArchiveSession,
     RenameSession(String),
@@ -1335,7 +1365,8 @@ pub enum SlashCommand {
     Remember(String),
     Room,
     Audit,
-    Rewind,
+    /// `/rewind [#seq]`: the checkpoint list, or "Rewind to here" for a message.
+    Rewind(Option<i64>),
     Library,
     Catalog,
     Recipes,
@@ -1411,6 +1442,8 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/thread" => Some(SlashCommand::NewThread(arg)),
         "/worktree" => Some(SlashCommand::WorktreeThread(arg)),
         "/fork" => Some(SlashCommand::ForkSession(arg)),
+        "/msg" | "/message" => Some(SlashCommand::MessageActions(parse_message_ref(&arg))),
+        "/resend" => Some(SlashCommand::EditLastMessage),
         "/pin" => Some(SlashCommand::PinSession),
         "/archive" => Some(SlashCommand::ArchiveSession),
         "/rename" => Some(SlashCommand::RenameSession(arg)),
@@ -1419,7 +1452,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/remember" => Some(SlashCommand::Remember(arg)),
         "/room" | "/rooms" => Some(SlashCommand::Room),
         "/audit" => Some(SlashCommand::Audit),
-        "/rewind" => Some(SlashCommand::Rewind),
+        "/rewind" => Some(SlashCommand::Rewind(parse_message_ref(&arg))),
         "/library" => Some(SlashCommand::Library),
         "/catalog" => Some(SlashCommand::Catalog),
         "/recipes" | "/gallery" => Some(SlashCommand::Recipes),
@@ -1508,4 +1541,29 @@ pub fn parse_remember_arg(arg: &str) -> Option<(String, String, String)> {
         return Some((subject.to_owned(), predicate.to_owned(), object.to_owned()));
     }
     Some(("user".to_owned(), "note".to_owned(), trimmed.to_owned()))
+}
+
+/// Parses a message reference (`#42` or `42`) at the start of a slash-command argument.
+pub fn parse_message_ref(arg: &str) -> Option<i64> {
+    arg.split_whitespace()
+        .next()
+        .map(|t| t.trim_start_matches('#'))
+        .and_then(|t| t.parse::<i64>().ok())
+        .filter(|seq| *seq > 0)
+}
+
+/// Splits `/fork` arguments into an optional `#seq` and the title.
+pub fn parse_fork_arg(arg: &str) -> (Option<i64>, String) {
+    let trimmed = arg.trim();
+    match trimmed.split_once(char::is_whitespace) {
+        Some((first, rest)) if first.starts_with('#') => match parse_message_ref(first) {
+            Some(seq) => (Some(seq), rest.trim().to_owned()),
+            None => (None, trimmed.to_owned()),
+        },
+        None if trimmed.starts_with('#') => match parse_message_ref(trimmed) {
+            Some(seq) => (Some(seq), String::new()),
+            None => (None, trimmed.to_owned()),
+        },
+        _ => (None, trimmed.to_owned()),
+    }
 }

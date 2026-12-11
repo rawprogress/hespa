@@ -19,11 +19,18 @@ pub enum SessionAction {
         #[arg(long)]
         worktree: bool,
     },
-    /// Fork an existing session into a new thread.
+    /// Fork an existing session into a new thread (the whole conversation, or with
+    /// `--at` from one message of it).
     Fork {
         #[arg(help = SESSION_REF_HELP)]
         session: String,
-        title: String,
+        /// Title of the new thread (default "Fork of <title>").
+        title: Option<String>,
+        /// Fork from this message (its `#seq`, as shown by `hespa history`): the new thread
+        /// holds the conversation up to it and its fresh engine conversation receives it as
+        /// context with the first message.
+        #[arg(long, value_name = "SEQ", value_parser = crate::commands_session::parse_message_seq)]
+        at: Option<i64>,
     },
     /// Rename a session/thread.
     Rename {
@@ -149,22 +156,39 @@ pub async fn run_session_command(
                 other => bail!("unexpected reply: {other:?}"),
             }
         }
-        SessionAction::Fork { session, title } => {
+        SessionAction::Fork { session, title, at } => {
             let session_id = resolve_session(&mut ws, &session).await?.session.id;
-            send_frame(&mut ws, &ClientFrame::ForkSession { session_id, title }).await?;
-            match recv_frame(&mut ws).await? {
-                ServerFrame::SessionUpdated { session } => {
-                    if json_output {
-                        println!("{}", serde_json::to_string_pretty(&session)?);
-                    } else {
-                        println!(
-                            "Forked session into `{}` (id={}).",
-                            session.title, session.id
-                        );
+            send_frame(
+                &mut ws,
+                &ClientFrame::ForkSession {
+                    session_id,
+                    title: title.unwrap_or_default(),
+                    at_seq: at,
+                },
+            )
+            .await?;
+            // Other session updates may arrive first; the fork is the new child thread.
+            let forked = loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::SessionUpdated { session }
+                        if session.parent_id == Some(session_id) =>
+                    {
+                        break session;
                     }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
                 }
-                ServerFrame::Error { message, .. } => bail!("{message}"),
-                other => bail!("unexpected reply: {other:?}"),
+            };
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&forked)?);
+            } else {
+                match at {
+                    Some(seq) => println!(
+                        "Forked session at message #{seq} into `{}` (id={}).",
+                        forked.title, forked.id
+                    ),
+                    None => println!("Forked session into `{}` (id={}).", forked.title, forked.id),
+                }
             }
         }
         SessionAction::Rename { session, title } => {

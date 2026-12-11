@@ -607,6 +607,110 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             ];
             frame.render_widget(Paragraph::new(lines).block(block), popup);
         }
+        Modal::MessageActions { seq, selected } => {
+            use crate::app::message_actions::{MessageRole, message_preview};
+            let actions = state.message_actions_for(*seq);
+            let popup = centered_rect(64, (actions.len() as u16).saturating_add(8), area);
+            state.last_floating_modal_rect.set(popup);
+            frame.render_widget(Clear, popup);
+            let block = modal_block(" Message ", t);
+            let width = usize::from(popup.width.saturating_sub(6));
+            let (who, preview) = state.chat_message(*seq).map_or_else(
+                || ("Message", String::new()),
+                |m| {
+                    (
+                        if m.role == MessageRole::User {
+                            "You"
+                        } else {
+                            "Reply"
+                        },
+                        message_preview(&m.text, width.saturating_sub(12)),
+                    )
+                },
+            );
+            let mut lines = vec![
+                Line::from(""),
+                Line::from(vec![
+                    Span::styled(
+                        format!("  #{seq} {who}  "),
+                        Style::default()
+                            .fg(t.text_muted)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(preview, Style::default().fg(t.text)),
+                ]),
+                Line::from(""),
+            ];
+            let clamped = (*selected).min(actions.len().saturating_sub(1));
+            for (i, action) in actions.iter().enumerate() {
+                let is_sel = i == clamped;
+                let bg = if is_sel {
+                    t.surface_active
+                } else {
+                    t.surface_elevated
+                };
+                lines.push(
+                    Line::from(vec![
+                        Span::styled(
+                            if is_sel { "  ▎" } else { "   " },
+                            Style::default().fg(t.text).bg(bg),
+                        ),
+                        Span::styled(
+                            format!("{} ", action.key()),
+                            Style::default().fg(t.accent_secondary).bg(bg),
+                        ),
+                        Span::styled(
+                            format!("{:<22}", action.label()),
+                            Style::default().fg(t.text).bg(bg).add_modifier(if is_sel {
+                                Modifier::BOLD
+                            } else {
+                                Modifier::empty()
+                            }),
+                        ),
+                        Span::styled(action.hint(), Style::default().fg(t.text_muted).bg(bg)),
+                    ])
+                    .style(Style::default().bg(bg)),
+                );
+            }
+            lines.push(Line::from(""));
+            lines.push(modal_hint(
+                "↑/↓ action   ←/→ message   Enter or key run   Esc close",
+                t,
+            ));
+            frame.render_widget(Paragraph::new(lines).block(block), popup);
+        }
+        Modal::ConfirmRewind { seq, label, .. } => {
+            let popup = centered_rect(64, 9, area);
+            state.last_floating_modal_rect.set(popup);
+            frame.render_widget(Clear, popup);
+            let block = Block::default()
+                .title(Span::styled(
+                    " Rewind files ",
+                    Style::default().fg(t.warning).add_modifier(Modifier::BOLD),
+                ))
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(t.warning))
+                .style(Style::default().bg(t.surface_elevated));
+            let lines = vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!("  Restore the workspace files to message #{seq}?"),
+                    Style::default().fg(t.text),
+                )),
+                Line::from(Span::styled(
+                    format!("  Checkpoint: {}", truncate(label, 48)),
+                    Style::default().fg(t.text_muted),
+                )),
+                Line::from(Span::styled(
+                    "  The current state is backed up first; the conversation is kept.",
+                    Style::default().fg(t.text_muted),
+                )),
+                Line::from(""),
+                modal_hint("y / Enter rewind   n / Esc cancel", t),
+            ];
+            frame.render_widget(Paragraph::new(lines).block(block), popup);
+        }
         Modal::RenameSession { title, .. } => {
             let popup = centered_rect(56, 8, area);
             state.last_floating_modal_rect.set(popup);
@@ -1196,6 +1300,7 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("Tab, then y / a / n", "Prompt: allow / always / deny", t),
         help_row("Tab, then o / Enter", "Answer Q · review plan", t),
         help_row("o / Enter (chat)", "Full tool output pager", t),
+        help_row("m (chat)", "Message: copy · fork · rewind", t),
         help_row("Shift/Opt+Enter", "Newline (or Ctrl+J, \\+Enter)", t),
         help_row("Tab / Esc", "Focus / interrupt", t),
         help_row("Ctrl+C", "Clear · interrupt · 2× exit", t),

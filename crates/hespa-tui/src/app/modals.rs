@@ -1,6 +1,6 @@
 //! Focus targets, navigation tabs, hit-test targets, and modal state enums.
 
-use hespa_proto::{DiffReviewComment, EngineKind, HookEvent, KanbanStatus};
+use hespa_proto::{EngineKind, HookEvent, KanbanStatus};
 use ratatui::layout::Rect;
 use uuid::Uuid;
 
@@ -584,6 +584,18 @@ pub enum Modal {
     ForkSession {
         title: String,
     },
+    /// Actions for one chat message (`m` in the chat pane, `/msg`).
+    MessageActions {
+        seq: i64,
+        selected: usize,
+    },
+    /// Confirmation before "Rewind files to here" restores a checkpoint.
+    ConfirmRewind {
+        session_id: Uuid,
+        checkpoint_id: Uuid,
+        seq: i64,
+        label: String,
+    },
     RenameSession {
         session_id: Uuid,
         title: String,
@@ -678,7 +690,6 @@ pub enum Modal {
         diff: String,
         scroll: u16,
         selected_file: usize,
-        review_comments: Vec<DiffReviewComment>,
         typing_comment: bool,
         comment_input: String,
     },

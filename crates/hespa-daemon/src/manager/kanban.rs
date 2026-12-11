@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use hespa_proto::{
     DEFAULT_KANBAN_BOARD, DiffReviewComment, HookEvent, InboxMode, KanbanComment, KanbanStatus,
-    KanbanTask, Session, WorktreeDiffFile,
+    KanbanTask, ReviewDraft, Session, WorktreeDiffFile,
 };
 use serde_json::json;
 use tracing::warn;
@@ -403,7 +403,12 @@ impl SessionManager {
                 },
             );
         }
-        self.dispatch_internal_turn(session_id, prompt).await
+        self.dispatch_internal_turn(session_id, prompt).await?;
+        // The review went out: its draft (comments, summary, seen marks) is done.
+        if let Err(err) = self.save_review_draft(session_id, &ReviewDraft::default()) {
+            warn!(%session_id, error = %err, "failed clearing the sent review draft");
+        }
+        Ok(())
     }
 
     /// Commits, pushes, and opens a GitHub PR via `gh pr create` for a worktree session.

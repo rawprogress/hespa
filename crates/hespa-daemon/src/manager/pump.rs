@@ -248,10 +248,22 @@ impl SessionManager {
             session_id,
             delivery_id: item.delivery_id,
         });
-        if let Err(err) = handle
-            .send_user_message_with_attachments(item.delivery_id, &item.text, &item.attachments)
-            .await
+        // The first message of a "fork from here" thread carries the earlier conversation.
+        let fork_context = self.store.fork_context(session_id).ok().flatten();
+        let engine_text = fork_context.as_deref().map_or_else(
+            || std::borrow::Cow::Borrowed(item.text.as_str()),
+            |ctx| std::borrow::Cow::Owned(crate::session_ops::with_fork_context(ctx, &item.text)),
+        );
+        let sent = handle
+            .send_user_message_with_attachments(item.delivery_id, &engine_text, &item.attachments)
+            .await;
+        if sent.is_ok()
+            && fork_context.is_some()
+            && let Err(err) = self.store.clear_fork_context(session_id)
         {
+            warn!(%session_id, error = %err, "failed clearing the fork context");
+        }
+        if let Err(err) = sent {
             if is_room_turn {
                 self.active_room_turns.lock().await.remove(&session_id);
             }

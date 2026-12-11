@@ -7,9 +7,10 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::actions::{
-    apply_bot_effort, apply_bot_mode, apply_bot_model, create_demo_bot_from_spec,
+    apply_bot_effort, apply_bot_mode, apply_bot_model, confirm_rewind, create_demo_bot_from_spec,
     create_thread_now, delete_session_now, execute_command_action, fork_session_now,
-    rename_session_now, select_bot_by_idx, slugify_folder, unsubscribe_if_leaving,
+    rename_session_now, run_message_action, select_bot_by_idx, slugify_folder,
+    unsubscribe_if_leaving,
 };
 use super::modals_evo::handle_evolution_modal_key;
 use super::modals_playbooks::handle_playbooks_modal_key;
@@ -770,6 +771,70 @@ pub(super) async fn handle_modal_key(
                 }
             }
         }
+        Modal::MessageActions { seq, selected } => {
+            let actions = state.message_actions_for(seq);
+            let clamped = selected.min(actions.len().saturating_sub(1));
+            let shortcut = match key.code {
+                KeyCode::Char(c) => actions.iter().copied().find(|a| a.key() == c),
+                _ => None,
+            };
+            if let Some(action) = shortcut {
+                run_message_action(action, seq, state, client_tx).await;
+                return false;
+            }
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    state.modal = Modal::MessageActions {
+                        seq,
+                        selected: clamped.saturating_sub(1),
+                    };
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    state.modal = Modal::MessageActions {
+                        seq,
+                        selected: (clamped + 1).min(actions.len().saturating_sub(1)),
+                    };
+                }
+                KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Char('[')
+                | KeyCode::Char(']')
+                | KeyCode::Char('h')
+                | KeyCode::Char('l') => {
+                    let forward = matches!(
+                        key.code,
+                        KeyCode::Right | KeyCode::Char(']') | KeyCode::Char('l')
+                    );
+                    if let Some(next) = state.adjacent_chat_message(seq, forward) {
+                        if let Some(sid) = state.selected_session_id {
+                            state.request_chat_jump(sid, next.seq);
+                        }
+                        state.modal = Modal::MessageActions {
+                            seq: next.seq,
+                            selected: 0,
+                        };
+                    }
+                }
+                KeyCode::Enter => {
+                    if let Some(&action) = actions.get(clamped) {
+                        run_message_action(action, seq, state, client_tx).await;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Modal::ConfirmRewind {
+            session_id,
+            checkpoint_id,
+            label,
+            ..
+        } => match key.code {
+            KeyCode::Enter | KeyCode::Char('y') => {
+                confirm_rewind(session_id, checkpoint_id, &label, state, client_tx).await;
+            }
+            KeyCode::Char('n') => state.modal = Modal::None,
+            _ => {}
+        },
         Modal::RenameSession { .. } => {
             if let Modal::RenameSession { session_id, title } = &mut state.modal {
                 match key.code {
