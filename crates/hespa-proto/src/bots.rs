@@ -436,13 +436,18 @@ pub struct UpdateBotSpec {
     /// replaced: evolved context, the User Core block and anything after them stay intact.
     /// Without `persona`, the bot's current persona is written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub force_persona: bool,
 }
 
 /// What happened to one engine persona file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) of a
 /// bot workspace after a persona edit or engine switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts"))]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PersonaFileStatus {
     /// The file was missing and has been created with the persona.
@@ -463,7 +468,11 @@ pub enum PersonaFileStatus {
 
 /// One persona file in a [`PersonaSyncReport`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts"))]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PersonaFileSync {
     /// File name, e.g. `CLAUDE.md`.
     pub file: String,
@@ -479,7 +488,11 @@ pub struct PersonaFileSync {
 /// reads its persona file when a conversation starts: running conversations keep the
 /// previous persona until `/clear` or a new thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts"))]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PersonaSyncReport {
     #[serde(default)]
     pub files: Vec<PersonaFileSync>,

@@ -287,8 +287,13 @@ impl Store {
             }
             let result = if path.is_file() {
                 fs::read_to_string(&path).and_then(|existing| {
-                    match rewrite_persona(&existing, old_persona, &bot.persona, &user_md_path, force)
-                    {
+                    match rewrite_persona(
+                        &existing,
+                        old_persona,
+                        &bot.persona,
+                        &user_md_path,
+                        force,
+                    ) {
                         PersonaRewrite::Updated(content) => {
                             fs::write(&path, content).map(|()| PersonaFileStatus::Updated)
                         }

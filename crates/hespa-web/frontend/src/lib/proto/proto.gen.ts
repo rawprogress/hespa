@@ -2304,6 +2304,36 @@ export type PermissionBehavior = { "kind": "allow_once" } | { "kind": "allow_alw
 export type PermissionMode = "bypassPermissions" | "manual" | "acceptEdits" | "plan" | "dontAsk" | "auto";
 
 /**
+ * What happened to one engine persona file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) of a
+ * bot workspace after a persona edit or engine switch.
+ */
+export type PersonaFileStatus = "created" | "updated" | "unchanged" | "hand_edited" | "unmanaged" | "failed";
+
+/**
+ * One persona file in a [`PersonaSyncReport`].
+ */
+export type PersonaFileSync = { 
+/**
+ * File name, e.g. `CLAUDE.md`.
+ */
+file: string, 
+/**
+ * Absolute path of the file.
+ */
+path: string, status: PersonaFileStatus, 
+/**
+ * Error message for [`PersonaFileStatus::Failed`].
+ */
+detail?: string | null, };
+
+/**
+ * How a persona edit (or engine switch) reached the bot's engine persona files. The engine
+ * reads its persona file when a conversation starts: running conversations keep the
+ * previous persona until `/clear` or a new thread.
+ */
+export type PersonaSyncReport = { files: Array<PersonaFileSync>, };
+
+/**
  * Auto-detected runtime media and LLM capabilities for Playbooks (zero hard dependencies).
  */
 export type PlaybookCapabilities = { playbooks_dir: string, yt_dlp: boolean, ffmpeg: boolean, 
@@ -2738,7 +2768,12 @@ export type ServerFrame = { "type": "hello_ack", protocol_version: number, min_p
  * Problems in `config.toml`, `.hespa.toml` files and stored bot settings
  * (unknown keys, newer `config_version`, unreadable values).
  */
-config_issues?: Array<ConfigIssue>, } | { "type": "pong" } | { "type": "bots", bots: Array<Bot>, } | { "type": "bot_created", bot: Bot, main_session: Session, } | { "type": "bot_updated", bot: Bot, } | { "type": "bot_deleted", bot_id: string, } | { "type": "endpoint_models", base_url: string, bot_id?: string | null, models: Array<EndpointModelInfo>, 
+config_issues?: Array<ConfigIssue>, } | { "type": "pong" } | { "type": "bots", bots: Array<Bot>, } | { "type": "bot_created", bot: Bot, main_session: Session, } | { "type": "bot_updated", bot: Bot, 
+/**
+ * Set when the update touched the bot's persona files (persona edit or engine
+ * switch): which files got the persona and which were left alone.
+ */
+persona_sync?: PersonaSyncReport | null, } | { "type": "bot_deleted", bot_id: string, } | { "type": "endpoint_models", base_url: string, bot_id?: string | null, models: Array<EndpointModelInfo>, 
 /**
  * Served from the daemon's short-lived cache.
  */
@@ -3062,7 +3097,14 @@ acp?: AcpAgentConfig | null,
 /**
  * Sets [`Bot::isolated_profile`]: `Some(None)` follows the global default again.
  */
-isolated_profile?: boolean | null | null, };
+isolated_profile?: boolean | null | null, 
+/**
+ * Writes the persona into persona files whose persona text was edited by hand (the
+ * "reset" for a [`PersonaFileStatus::HandEdited`] file). Only the persona text is
+ * replaced: evolved context, the User Core block and anything after them stay intact.
+ * Without `persona`, the bot's current persona is written.
+ */
+force_persona?: boolean, };
 
 /**
  * `[update]` section of `config.toml`.

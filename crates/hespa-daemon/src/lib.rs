@@ -292,10 +292,14 @@ mod tests {
         .await;
         let updated_bot =
             recv_until(&mut ws, |f| matches!(f, ServerFrame::BotUpdated { .. })).await;
-        if let ServerFrame::BotUpdated { bot, .. } = updated_bot {
+        if let ServerFrame::BotUpdated { bot, persona_sync } = updated_bot {
             assert_eq!(bot.persona, "Upgraded persona");
             assert_eq!(bot.model.as_deref(), Some("opus"));
             assert_eq!(bot.effort, ReasoningEffort::High);
+            // The persona edit reports which persona files got the new persona.
+            let report = persona_sync.expect("persona edit reports its files");
+            assert!(report.changed(), "{report:?}");
+            assert_eq!(report.skipped().count(), 0);
         }
 
         // CreateLibraryItem & AssignLibraryItem -> materializes skill on disk

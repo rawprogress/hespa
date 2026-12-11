@@ -38,6 +38,7 @@ import {
   choiceReadiness,
 } from "@/components/BotFormParts";
 import { readinessMessage } from "@/lib/readiness";
+import { PERSONA_FIELD_HINT } from "@/lib/persona";
 import {
   ENDPOINT_ENGINE,
   OPENCODE_PRESET,
@@ -900,6 +901,7 @@ export function WorkspaceModals() {
                   onChange={(e) => setEditPersona(e.target.value)}
                   placeholder="Role, architectural guidelines, or project context…"
                 />
+                <p className="text-[11px] text-muted-foreground">{PERSONA_FIELD_HINT}</p>
               </div>
               {editEngine === "antigravity" && (
                 <div className="space-y-1">

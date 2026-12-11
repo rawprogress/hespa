@@ -183,13 +183,6 @@ pub(crate) fn replace_user_core(text: &str, user_md_path: &Path, block: &str) ->
     Some(out)
 }
 
-/// Collapses the managed block (or the legacy import line) to bare markers so a
-/// default-seeded persona file compares equal regardless of the current `USER.md`.
-pub(crate) fn normalize_user_core(text: &str, user_md_path: &Path) -> String {
-    let collapsed = format!("{USER_CORE_START}\n{USER_CORE_END}");
-    replace_user_core(text, user_md_path, &collapsed).unwrap_or_else(|| text.to_owned())
-}
-
 impl Store {
     /// Refreshes the User Core block in every persona file of `bot`'s workspace (see the
     /// module docs). Returns the number of persona files written.
@@ -337,16 +330,6 @@ mod tests {
         assert_eq!(
             render_user_core_block("  \n"),
             format!("{USER_CORE_START}\n{USER_CORE_END}")
-        );
-    }
-
-    #[test]
-    fn normalize_treats_legacy_line_and_any_block_content_alike() {
-        let legacy = "# b\n\n@/data dir/shared/USER.md\n";
-        let fresh = format!("# b\n\n{}\n", render_user_core_block("anything"));
-        assert_eq!(
-            normalize_user_core(legacy, &user_md()),
-            normalize_user_core(&fresh, &user_md())
         );
     }
 }

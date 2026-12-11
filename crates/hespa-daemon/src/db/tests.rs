@@ -3003,7 +3003,11 @@ fn status_of(
     report: &hespa_proto::PersonaSyncReport,
     file: &str,
 ) -> Option<hespa_proto::PersonaFileStatus> {
-    report.files.iter().find(|f| f.file == file).map(|f| f.status)
+    report
+        .files
+        .iter()
+        .find(|f| f.file == file)
+        .map(|f| f.status)
 }
 
 /// Regression: once Hespa appended an evolved context delta, persona edits silently
@@ -3030,7 +3034,10 @@ fn persona_edit_reaches_files_with_evo_deltas_and_keeps_managed_blocks_byte_iden
         .update_bot_reporting(bot.id, &persona_update("Strict reviewer."))
         .unwrap();
     let report = out.persona_sync.unwrap();
-    assert_eq!(status_of(&report, "CLAUDE.md"), Some(PersonaFileStatus::Updated));
+    assert_eq!(
+        status_of(&report, "CLAUDE.md"),
+        Some(PersonaFileStatus::Updated)
+    );
     assert!(report.changed());
     let after = fs::read_to_string(ws.join("CLAUDE.md")).unwrap();
     assert!(after.contains("<!-- hespa:persona -->\nStrict reviewer.\n<!-- /hespa:persona -->"));
@@ -3093,10 +3100,22 @@ fn persona_edit_migrates_legacy_files_reports_hand_edits_and_covers_every_engine
         .unwrap()
         .persona_sync
         .unwrap();
-    assert_eq!(report.files.first().map(|f| f.file.as_str()), Some("CLAUDE.md"));
-    assert_eq!(status_of(&report, "CLAUDE.md"), Some(PersonaFileStatus::Updated));
-    assert_eq!(status_of(&report, "AGENTS.md"), Some(PersonaFileStatus::Updated));
-    assert_eq!(status_of(&report, "GEMINI.md"), Some(PersonaFileStatus::HandEdited));
+    assert_eq!(
+        report.files.first().map(|f| f.file.as_str()),
+        Some("CLAUDE.md")
+    );
+    assert_eq!(
+        status_of(&report, "CLAUDE.md"),
+        Some(PersonaFileStatus::Updated)
+    );
+    assert_eq!(
+        status_of(&report, "AGENTS.md"),
+        Some(PersonaFileStatus::Updated)
+    );
+    assert_eq!(
+        status_of(&report, "GEMINI.md"),
+        Some(PersonaFileStatus::HandEdited)
+    );
     assert!(report.has_hand_edited());
     let messages = report.skipped_messages();
     assert_eq!(messages.len(), 1);
@@ -3105,7 +3124,9 @@ fn persona_edit_migrates_legacy_files_reports_hand_edits_and_covers_every_engine
 
     assert_eq!(
         fs::read_to_string(ws.join("CLAUDE.md")).unwrap(),
-        format!("# multi\n\n<!-- hespa:persona -->\nStrict reviewer.\n<!-- /hespa:persona -->\n\n{user_core}\n\n{evo}\n")
+        format!(
+            "# multi\n\n<!-- hespa:persona -->\nStrict reviewer.\n<!-- /hespa:persona -->\n\n{user_core}\n\n{evo}\n"
+        )
     );
     assert!(
         fs::read_to_string(ws.join("AGENTS.md"))
@@ -3126,11 +3147,19 @@ fn persona_edit_migrates_legacy_files_reports_hand_edits_and_covers_every_engine
         .unwrap()
         .persona_sync
         .unwrap();
-    assert_eq!(status_of(&forced, "GEMINI.md"), Some(PersonaFileStatus::Updated));
-    assert_eq!(status_of(&forced, "CLAUDE.md"), Some(PersonaFileStatus::Unchanged));
+    assert_eq!(
+        status_of(&forced, "GEMINI.md"),
+        Some(PersonaFileStatus::Updated)
+    );
+    assert_eq!(
+        status_of(&forced, "CLAUDE.md"),
+        Some(PersonaFileStatus::Unchanged)
+    );
     assert_eq!(
         fs::read_to_string(ws.join("GEMINI.md")).unwrap(),
-        format!("# multi\n\n<!-- hespa:persona -->\nStrict reviewer.\n<!-- /hespa:persona -->\n\n{user_core}\n\n{evo}\n")
+        format!(
+            "# multi\n\n<!-- hespa:persona -->\nStrict reviewer.\n<!-- /hespa:persona -->\n\n{user_core}\n\n{evo}\n"
+        )
     );
 
     // A file without any Hespa structure is never written, even when forced.
@@ -3148,7 +3177,10 @@ fn persona_edit_migrates_legacy_files_reports_hand_edits_and_covers_every_engine
         .unwrap()
         .persona_sync
         .unwrap();
-    assert_eq!(status_of(&unmanaged, "AGENTS.md"), Some(PersonaFileStatus::Unmanaged));
+    assert_eq!(
+        status_of(&unmanaged, "AGENTS.md"),
+        Some(PersonaFileStatus::Unmanaged)
+    );
     assert_eq!(fs::read_to_string(ws.join("AGENTS.md")).unwrap(), mine);
 
     // A deleted active-engine file is recreated on the next persona edit.
@@ -3158,8 +3190,15 @@ fn persona_edit_migrates_legacy_files_reports_hand_edits_and_covers_every_engine
         .unwrap()
         .persona_sync
         .unwrap();
-    assert_eq!(status_of(&recreated, "CLAUDE.md"), Some(PersonaFileStatus::Created));
-    assert!(fs::read_to_string(ws.join("CLAUDE.md")).unwrap().contains("\nFifth.\n"));
+    assert_eq!(
+        status_of(&recreated, "CLAUDE.md"),
+        Some(PersonaFileStatus::Created)
+    );
+    assert!(
+        fs::read_to_string(ws.join("CLAUDE.md"))
+            .unwrap()
+            .contains("\nFifth.\n")
+    );
 }
 
 /// An engine switch alone checks only the new engine's file (seeded when missing).
@@ -3183,7 +3222,10 @@ fn engine_switch_seeds_only_the_new_engine_file() {
         .persona_sync
         .unwrap();
     assert_eq!(report.files.len(), 1);
-    assert_eq!(status_of(&report, "AGENTS.md"), Some(PersonaFileStatus::Created));
+    assert_eq!(
+        status_of(&report, "AGENTS.md"),
+        Some(PersonaFileStatus::Created)
+    );
     assert!(
         fs::read_to_string(ws.join("AGENTS.md"))
             .unwrap()

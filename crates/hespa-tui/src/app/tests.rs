@@ -185,6 +185,10 @@ fn slash_command_parser_covers_v03_commands_and_passes_through_unknown() {
     assert_eq!(parse_slash_command("/new"), Some(SlashCommand::NewBot));
     assert_eq!(parse_slash_command("/edit"), Some(SlashCommand::EditBot));
     assert_eq!(
+        parse_slash_command("/persona overwrite"),
+        Some(SlashCommand::Persona("overwrite".to_owned()))
+    );
+    assert_eq!(
         parse_slash_command("/thread perf-audit"),
         Some(SlashCommand::NewThread("perf-audit".to_owned()))
     );
@@ -2047,4 +2051,42 @@ fn demo_seeds_planned_tasks_pending_plan_and_needs_you_item() {
     assert_eq!(item.id, "plan:default");
     assert_eq!(item.kind.label(), "Epic plan");
     assert!(item.detail.contains("Design rate-limit config schema"));
+}
+
+#[test]
+fn persona_sync_banner_warns_about_skipped_files_before_the_next_conversation_note() {
+    use hespa_proto::{PersonaFileStatus, PersonaFileSync, PersonaSyncReport};
+    let file = |name: &str, status| PersonaFileSync {
+        file: name.to_owned(),
+        path: format!("/ws/{name}"),
+        status,
+        detail: None,
+    };
+    let ok = PersonaSyncReport {
+        files: vec![
+            file("CLAUDE.md", PersonaFileStatus::Updated),
+            file("AGENTS.md", PersonaFileStatus::Unchanged),
+        ],
+    };
+    let banner = super::events::persona_sync_banner("coder", &ok);
+    assert!(
+        banner.contains(hespa_proto::PERSONA_NEXT_CONVERSATION_NOTE),
+        "{banner}"
+    );
+
+    let skipped = PersonaSyncReport {
+        files: vec![
+            file("CLAUDE.md", PersonaFileStatus::Updated),
+            file("GEMINI.md", PersonaFileStatus::HandEdited),
+            file("AGENTS.md", PersonaFileStatus::Unmanaged),
+        ],
+    };
+    let banner = super::events::persona_sync_banner("coder", &skipped);
+    assert!(
+        banner.starts_with("GEMINI.md was edited by hand"),
+        "{banner}"
+    );
+    assert!(banner.contains("/ws/GEMINI.md"));
+    assert!(banner.contains("(+1 more)"));
+    assert!(banner.ends_with("/persona overwrite"));
 }

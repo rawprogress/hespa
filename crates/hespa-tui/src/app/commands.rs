@@ -1211,6 +1211,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
         takes_arg: false,
     },
     SlashCommandDef {
+        name: "/persona",
+        tooltip: "Edit the persona · /persona overwrite rewrites hand-edited persona files",
+        takes_arg: true,
+    },
+    SlashCommandDef {
         name: "/search",
         tooltip: "Search history",
         takes_arg: false,
@@ -1442,6 +1447,9 @@ pub enum SlashCommand {
     OpenImage,
     ToolOutput,
     EditBot,
+    /// `/persona`: opens Edit Bot; `/persona overwrite` forces the persona into
+    /// hand-edited persona files.
+    Persona(String),
     Search(String),
     Attach(String),
     Paste,
@@ -1537,6 +1545,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/image" => Some(SlashCommand::OpenImage),
         "/output" => Some(SlashCommand::ToolOutput),
         "/edit" => Some(SlashCommand::EditBot),
+        "/persona" => Some(SlashCommand::Persona(arg)),
         "/search" => Some(SlashCommand::Search(arg)),
         "/attach" => Some(SlashCommand::Attach(arg)),
         "/paste" => Some(SlashCommand::Paste),

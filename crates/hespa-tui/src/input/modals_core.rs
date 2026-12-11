@@ -662,11 +662,13 @@ pub(super) async fn handle_modal_key(
                         }
                     }
                     if state.demo_mode {
+                        let mut persona_changed = false;
                         if let Some(bot) = state.bots.iter_mut().find(|b| b.id == bot_id) {
                             if let Some(eng) = spec.engine {
                                 bot.engine = eng;
                             }
                             if let Some(p) = spec.persona {
+                                persona_changed = p != bot.persona;
                                 bot.persona = p;
                             }
                             if let Some(m) = spec.model {
@@ -685,7 +687,14 @@ pub(super) async fn handle_modal_key(
                                 bot.isolated_profile = profile;
                             }
                         }
-                        state.status_banner = Some("Bot updated".to_owned());
+                        state.status_banner = Some(if persona_changed {
+                            format!(
+                                "Bot updated · {}",
+                                hespa_proto::PERSONA_NEXT_CONVERSATION_NOTE
+                            )
+                        } else {
+                            "Bot updated".to_owned()
+                        });
                     } else if let Some(tx) = client_tx {
                         let _ = tx.send(ClientFrame::UpdateBot { bot_id, spec }).await;
                         if let Some(cfg) = sandbox_cfg {

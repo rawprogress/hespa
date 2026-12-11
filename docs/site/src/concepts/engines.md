@@ -26,9 +26,9 @@ Only through official surfaces:
   daemon's `/mcp` endpoint with a per-session token, next to the bot's own MCP servers.
   This is where [Harness-MCP tools](../reference/mcp-tools.md) such as `thread_open`,
   `memory_recall` or `kanban_complete` come from.
-- **Workspace files.** The bot persona and the shared
+- **Workspace files.** The bot [persona](bots.md#persona) and the shared
   [user profile](memory.md#user-profile) are written into the engine's instruction file
-  (`CLAUDE.md`, `AGENTS.md` or `GEMINI.md`), and library skills are synced into the
+  (`CLAUDE.md`, `AGENTS.md` or `GEMINI.md`) as Hespa-managed blocks, and library skills are synced into the
   engine's skill folder (`.claude/skills/`, `.agents/skills/`, `.gemini/skills/`), with
   `agentskills.io` frontmatter added when a skill has none.
 - **Hooks and the permission protocol.** Permission requests are answered through the
