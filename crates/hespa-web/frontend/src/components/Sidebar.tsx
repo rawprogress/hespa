@@ -2,6 +2,9 @@ import { useRef, useState, type ReactNode } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { BotAvatar } from "@/components/BotAvatar";
 import { HespaMark } from "@/components/HespaMark";
+import { Collapsible } from "@/components/motion/Collapsible";
+import { ExitRows } from "@/components/motion/ExitRows";
+import { Glide } from "@/components/motion/Glide";
 import {
   Activity,
   Archive,
@@ -60,6 +63,8 @@ import type { ActiveView, Session, SessionStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 /** Status glyph in front of a thread: running spinner, waiting / error / done dots. */
+const sessionKey = (s: Session) => s.id;
+
 function StatusDot({ status, parkedTitle }: { status: SessionStatus; parkedTitle?: string }) {
   if (parkedTitle) {
     return (
@@ -93,7 +98,7 @@ function StatusDot({ status, parkedTitle }: { status: SessionStatus; parkedTitle
           : undefined;
   return (
     <span title={label} className="inline-flex w-3 shrink-0 items-center justify-center">
-      <span className={cn("rounded-full", dot)} />
+      <span className={cn("rounded-full transition-colors duration-300", dot)} />
     </span>
   );
 }
@@ -131,9 +136,15 @@ function NavCount({ value, tone = "neutral" }: { value: number; tone?: "neutral"
 
 const ROW =
   "group relative flex min-h-10 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm transition-colors duration-100 cursor-pointer lg:min-h-[30px]";
-const ROW_IDLE = "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground";
-const ROW_ACTIVE =
-  "bg-sidebar-accent font-medium text-sidebar-accent-foreground before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-signal";
+// Hover and active backgrounds are drawn by the gliding highlights in the nav (see
+// components/motion/Glide.tsx); rows only change their text colour.
+const ROW_IDLE = "text-muted-foreground hover:text-foreground";
+const ROW_ACTIVE = "font-medium text-sidebar-accent-foreground";
+/** Hover highlight that glides between rows. */
+const GLIDE_HOVER = "rounded-md bg-sidebar-accent/70";
+/** Current-item highlight with the accent bar; slides when the selection moves. */
+const GLIDE_ACTIVE =
+  "rounded-md bg-sidebar-accent before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-signal";
 
 /** A top-level destination (view or overlay) in the sidebar. */
 function NavItem({
@@ -157,6 +168,8 @@ function NavItem({
       onClick={onClick}
       title={title}
       aria-current={active ? "page" : undefined}
+      data-glide=""
+      data-active={active || undefined}
       className={cn(ROW, active ? ROW_ACTIVE : ROW_IDLE)}
     >
       <Icon
@@ -304,6 +317,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
   const [expandedKanban, setExpandedKanban] = useState<Record<string, boolean>>({});
   const [expandedArchive, setExpandedArchive] = useState<Record<string, boolean>>({});
   const [workspaceOpen, setWorkspaceOpen] = useState(loadWorkspaceOpen);
+  const navRef = useRef<HTMLElement | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   /** Session whose row-actions menu is open (long-press on touch, right-click on desktop). */
@@ -458,13 +472,15 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
     return (
       <div
         key={sess.id}
+        data-glide=""
+        data-active={isActive || undefined}
         className={cn(
-          "group relative flex min-h-10 w-full items-center gap-1 rounded-md pr-1 text-sm transition-colors duration-100 lg:min-h-[30px]",
+          "hespa-enter-sm group relative flex min-h-10 w-full items-center gap-1 rounded-md pr-1 text-sm transition-colors duration-100 lg:min-h-[30px]",
           inGroup ? "pl-7" : "pl-5",
           isActive
             ? ROW_ACTIVE
             : sess.archived
-              ? "text-subtle-foreground hover:bg-sidebar-accent hover:text-foreground"
+              ? "text-subtle-foreground hover:text-foreground"
               : ROW_IDLE
         )}
       >
@@ -616,7 +632,8 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="flex min-h-10 w-full items-center gap-2 rounded-md pl-5 pr-1 text-left text-xs text-subtle-foreground transition-colors duration-100 hover:bg-sidebar-accent hover:text-foreground cursor-pointer lg:min-h-7"
+        data-glide=""
+        className="relative flex min-h-10 w-full items-center gap-2 rounded-md pl-5 pr-1 text-left text-xs text-subtle-foreground transition-colors duration-100 hover:text-foreground cursor-pointer lg:min-h-7"
       >
         <ChevronRight
           aria-hidden
@@ -626,7 +643,9 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
         <span className="tabular-nums opacity-80">({items.length})</span>
         {extra}
       </button>
-      {open && <div className="space-y-px">{items.map((sess) => renderSessionRow(botId, sess, true))}</div>}
+      <Collapsible open={open} innerClassName="space-y-px">
+        <ExitRows items={items} getKey={sessionKey} render={(sess) => renderSessionRow(botId, sess, true)} />
+      </Collapsible>
     </div>
   );
 
@@ -644,7 +663,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
   const ThemeIcon = theme === "light" ? Moon : theme === "dark" ? Sun : Monitor;
 
   return (
-    <div className="safe-top safe-bottom flex h-full min-h-0 flex-col text-sidebar-foreground select-none">
+    <div data-stagger className="safe-top safe-bottom flex h-full min-h-0 flex-col text-sidebar-foreground select-none">
       {/* Brand + create */}
       <div className="flex h-12 shrink-0 items-center gap-1 pl-3 pr-2">
         <button
@@ -717,7 +736,13 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
       </div>
 
       {/* Everything you can open. One landmark so every destination is in one list. */}
-      <nav aria-label="Workspace views" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
+      <nav
+        ref={navRef}
+        aria-label="Workspace views"
+        className="relative isolate min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3"
+      >
+        <Glide containerRef={navRef} mode="hover" className={GLIDE_HOVER} />
+        <Glide containerRef={navRef} mode="active" className={GLIDE_ACTIVE} />
         <div className="space-y-px">
           <NavItem
             icon={Inbox}
@@ -849,7 +874,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                     </DropdownMenu.Root>
                   </div>
                   <div className="space-y-px">
-                    {regularActive.map((sess) => renderSessionRow(bot.id, sess, false))}
+                    <ExitRows items={regularActive} getKey={sessionKey} render={(sess) => renderSessionRow(bot.id, sess, false)} />
                     {kanbanActive.length > 0 &&
                       renderGroup(
                         "Kanban",
@@ -908,6 +933,8 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                     key={r.id}
                     type="button"
                     onClick={() => selectRoom(r.id)}
+                    data-glide=""
+                    data-active={isActive || undefined}
                     className={cn(ROW, isActive ? ROW_ACTIVE : ROW_IDLE)}
                   >
                     <Hash aria-hidden className="h-4 w-4 shrink-0 text-subtle-foreground" />
@@ -1023,6 +1050,8 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                           <button
                             type="button"
                             onClick={() => selectRemoteBot(hName, rb.id, rb.name)}
+                            data-glide=""
+                            data-active={(isBotActive && !activeRemote?.sessionId) || undefined}
                             className={cn(
                               ROW,
                               "pl-7",
@@ -1048,6 +1077,8 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                                     key={rs.id}
                                     type="button"
                                     onClick={() => selectRemoteBot(hName, rb.id, rb.name, rs.id, label)}
+                                    data-glide=""
+                                    data-active={isSessActive || undefined}
                                     className={cn(ROW, "pl-9", isSessActive ? ROW_ACTIVE : ROW_IDLE)}
                                   >
                                     <StatusDot status={rs.status} />
@@ -1081,8 +1112,8 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
               className={cn("h-3 w-3 transition-transform duration-150", workspaceOpen && "rotate-90")}
             />
           </button>
-          {workspaceOpen && (
-            <div className="space-y-px">
+          <Collapsible open={workspaceOpen} innerClassName="space-y-px">
+            <>
               {WORKSPACE_NAV.map((item) => (
                 <NavItem
                   key={item.id}
@@ -1116,8 +1147,8 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                   </span>
                 }
               />
-            </div>
-          )}
+            </>
+          </Collapsible>
         </div>
       </nav>
 

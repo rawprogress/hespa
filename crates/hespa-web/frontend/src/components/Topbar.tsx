@@ -3,6 +3,7 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { BotAvatar } from "@/components/BotAvatar";
 import { HespaMark } from "@/components/HespaMark";
 import { PanelTrigger } from "@/components/shell/EdgePanels";
+import { RollingNumber } from "@/components/motion/RollingNumber";
 import {
   BarChart3,
   BellDot,
@@ -30,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { UpdateIndicator } from "@/components/UpdateUI";
 import { channelSummary } from "@/lib/channels";
 import { missionTotal, useCockpit } from "@/lib/cockpit";
+import { useChangeDirection } from "@/lib/motion";
 import { usePanels } from "@/lib/panels";
 import { engineUtilization } from "@/lib/quota";
 import { isMacPlatform } from "@/lib/shortcuts";
@@ -49,8 +51,9 @@ function CockpitPills() {
       : Object.values(sessionsByBot)
           .flat()
           .filter((s) => s.status === "running" || s.status === "waiting_permission").length;
+  const waitingChange = useChangeDirection(waiting);
   const PILL =
-    "hespa-press inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium tabular-nums cursor-pointer";
+    "hespa-press hespa-pop relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium tabular-nums cursor-pointer";
   return (
     <>
       {waiting > 0 && (
@@ -63,8 +66,9 @@ function CockpitPills() {
             urgent > 0 ? "bg-warning-soft text-warning hover:bg-warning-soft/80" : "bg-muted text-foreground hover:bg-accent"
           )}
         >
+          {waitingChange.dir === "up" && <span key={waitingChange.key} aria-hidden className="hespa-ping-ring" />}
           <BellDot aria-hidden className="h-3.5 w-3.5" />
-          {waiting}
+          <RollingNumber value={waiting} />
           <span className="hidden @3xl:inline"> need you</span>
           <span className="sr-only @3xl:hidden"> need you</span>
         </button>
@@ -77,7 +81,7 @@ function CockpitPills() {
           className={cn(PILL, "hidden bg-signal-soft text-signal hover:bg-signal-soft/80 @xl:inline-flex")}
         >
           <span aria-hidden className="hespa-live-dot h-1.5 w-1.5 rounded-full bg-current" />
-          {running} running
+          <RollingNumber value={running} /> running
         </button>
       )}
     </>
@@ -240,7 +244,17 @@ export function Topbar() {
             title="Switch bot or thread"
             className="hespa-press flex h-8 min-w-0 items-center gap-2 rounded-full pl-1 pr-2 text-sm hover:bg-accent cursor-pointer"
           >
-            <BotAvatar name={activeBot.name} className="h-6 w-6" />
+            <BotAvatar
+              name={activeBot.name}
+              status={
+                activeSession.status === "waiting_permission"
+                  ? "waiting"
+                  : activeSession.status === "running"
+                    ? "running"
+                    : null
+              }
+              className="h-6 w-6"
+            />
             <span className="hidden shrink-0 truncate text-muted-foreground @lg:inline" translate="no">
               {activeBot.name}
             </span>

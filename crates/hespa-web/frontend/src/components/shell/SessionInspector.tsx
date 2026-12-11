@@ -70,6 +70,7 @@ function ContextRing({ pct }: { pct: number }) {
         strokeWidth="3"
         strokeLinecap="round"
         strokeDasharray={`${((c * Math.max(0, Math.min(100, pct))) / 100).toFixed(2)} ${c.toFixed(2)}`}
+        className="transition-[stroke-dasharray] duration-700 ease-[var(--ease-out)]"
       />
     </svg>
   );
@@ -83,7 +84,7 @@ function TaskList({ items }: { items: TaskListItem[] }) {
         return (
           <li key={idx} className="flex items-start gap-2 text-sm">
             {item.status === "completed" ? (
-              <CheckCircle2 aria-hidden className="mt-[3px] h-3.5 w-3.5 shrink-0 text-success" />
+              <CheckCircle2 aria-hidden className="hespa-draw mt-[3px] h-3.5 w-3.5 shrink-0 text-success" />
             ) : item.status === "in_progress" ? (
               <Loader2 aria-hidden className="mt-[3px] h-3.5 w-3.5 shrink-0 animate-spin text-signal" />
             ) : (
@@ -202,7 +203,7 @@ export function SessionInspector() {
         <h2 className="mr-auto truncate text-sm font-semibold text-foreground">{title}</h2>
         <PanelControls side="right" />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-3">
+      <div data-stagger className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-3">
         {activeRoom ? (
           <>
             <Section title="Room">

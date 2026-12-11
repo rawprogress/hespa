@@ -158,6 +158,7 @@ import { identityKey, parseIdentities, parseIdentity } from "./identity";
 import { CockpitProvider, FEATURE_NEEDS_YOU, useCockpitController } from "./cockpit";
 import { channelSendSummary, normalizeChannelStatuses, parseSendCommand } from "./channels";
 import { personaSyncToast } from "./persona";
+import { withViewTransition } from "./motion";
 import {
   FEATURE_PAGED_HISTORY,
   HISTORY_TAIL,
@@ -292,6 +293,17 @@ export const THEME_MODES: readonly { id: ThemeMode; label: string; isDark: boole
   { id: "light", label: "Neutral Light", isDark: false, metaColor: "#ffffff" },
 ] as const;
 
+/** Puts the theme's classes and browser colour on `<html>`. */
+function applyThemeClasses(theme: ThemeMode): void {
+  const root = document.documentElement;
+  const def = THEME_MODES.find((t) => t.id === theme) ?? THEME_MODES[0];
+  root.classList.remove("theme-obsidian", "theme-slate");
+  root.classList.toggle("dark", def.isDark);
+  if (theme !== "dark" && theme !== "light") root.classList.add(`theme-${theme}`);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", def.metaColor);
+}
+
 export function isDarkTheme(mode: ThemeMode): boolean {
   return THEME_MODES.find((t) => t.id === mode)?.isDark ?? true;
 }
@@ -322,6 +334,7 @@ export interface RewindPreviewState {
   loading: boolean;
   workspace: string;
   files: WorktreeDiffFile[];
+
   error: string | null;
 }
 
@@ -1089,19 +1102,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
 
   // Apply theme to <html>
   useEffect(() => {
-    const root = document.documentElement;
-    const def = THEME_MODES.find((t) => t.id === theme) ?? THEME_MODES[0];
-    root.classList.remove("theme-obsidian", "theme-slate");
-    if (def.isDark) {
-      root.classList.add("dark");
-    } else {
-      root.classList.remove("dark");
-    }
-    if (theme !== "dark" && theme !== "light") {
-      root.classList.add(`theme-${theme}`);
-    }
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", def.metaColor);
+    applyThemeClasses(theme);
     try {
       window.localStorage.setItem("hespa-theme", theme);
     } catch {
@@ -1110,7 +1111,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   }, [theme]);
 
   const setTheme = useCallback((mode: ThemeMode) => {
-    setThemeState(mode);
+    // Cross-fade the whole page into the new theme (View Transitions where supported).
+    withViewTransition(() => {
+      applyThemeClasses(mode);
+      setThemeState(mode);
+    });
   }, []);
 
   const showToast = useCallback(
@@ -1152,7 +1157,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const toggleTheme = useCallback(() => {
     const idx = THEME_MODES.findIndex((t) => t.id === themeRef.current);
     const next = THEME_MODES[(idx + 1) % THEME_MODES.length];
-    setThemeState(next.id);
+    withViewTransition(() => {
+      applyThemeClasses(next.id);
+      setThemeState(next.id);
+    });
     showToast(`Theme → ${next.label}`, true);
   }, [showToast]);
 

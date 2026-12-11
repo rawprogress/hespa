@@ -1,6 +1,7 @@
 import * as React from "react";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
 import * as SwitchPrimitive from "@radix-ui/react-switch";
+import { Glide } from "@/components/motion/Glide";
 import { cn } from "@/lib/utils";
 
 export const Tabs = TabsPrimitive.Root;
@@ -8,16 +9,33 @@ export const Tabs = TabsPrimitive.Root;
 export const TabsList = React.forwardRef<
   React.ComponentRef<typeof TabsPrimitive.List>,
   React.ComponentPropsWithoutRef<typeof TabsPrimitive.List>
->(({ className, ...props }, ref) => (
-  <TabsPrimitive.List
-    ref={ref}
-    className={cn(
-      "inline-flex h-8 items-center justify-center gap-0.5 rounded-lg bg-muted p-0.5 text-muted-foreground",
-      className
-    )}
-    {...props}
-  />
-));
+>(({ className, children, ...props }, ref) => {
+  const inner = React.useRef<HTMLDivElement | null>(null);
+  const setRef = (el: HTMLDivElement | null) => {
+    inner.current = el;
+    if (typeof ref === "function") ref(el);
+    else if (ref) ref.current = el;
+  };
+  return (
+    <TabsPrimitive.List
+      ref={setRef}
+      className={cn(
+        "relative isolate inline-flex h-8 items-center justify-center gap-0.5 rounded-lg bg-muted p-0.5 text-muted-foreground",
+        className
+      )}
+      {...props}
+    >
+      {/* The active tab's pill slides between tabs. */}
+      <Glide
+        containerRef={inner}
+        mode="active"
+        active='[role="tab"][data-state="active"]'
+        className="rounded-md bg-background shadow-sm dark:bg-accent"
+      />
+      {children}
+    </TabsPrimitive.List>
+  );
+});
 TabsList.displayName = "TabsList";
 
 export const TabsTrigger = React.forwardRef<
@@ -27,7 +45,7 @@ export const TabsTrigger = React.forwardRef<
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      "inline-flex h-7 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer hover:text-foreground data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm dark:data-[state=active]:bg-accent",
+      "inline-flex h-7 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer hover:text-foreground data-[state=active]:text-foreground",
       className
     )}
     {...props}

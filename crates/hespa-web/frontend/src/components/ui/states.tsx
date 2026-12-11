@@ -35,7 +35,7 @@ export function EmptyState({
       )}
     >
       {compact ? (
-        <Icon aria-hidden className="mb-1 h-5 w-5 text-subtle-foreground" />
+        <Icon aria-hidden className="hespa-float mb-1 h-5 w-5 text-subtle-foreground" />
       ) : (
         <span
           aria-hidden

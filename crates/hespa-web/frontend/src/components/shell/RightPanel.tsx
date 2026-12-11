@@ -1,13 +1,14 @@
 // Content of the right edge panel: a workspace area (Memory, Kanban, …) when one is open,
 // otherwise the session inspector. Areas load as separate chunks.
 
-import { Suspense } from "react";
+import { Suspense, useRef, type CSSProperties, type ReactNode } from "react";
 import { ArrowLeft } from "lucide-react";
 import { ViewFallback } from "@/components/Deferred";
 import { PanelControls } from "@/components/shell/EdgePanels";
 import { SessionInspector } from "@/components/shell/SessionInspector";
 import { lazyNamed } from "@/lib/lazy";
 import { useHespa } from "@/lib/store";
+import { cn } from "@/lib/utils";
 import { VIEW_HINTS, VIEW_TITLES, isAreaView, type AreaView } from "@/lib/views";
 
 const automationViews = () => import("@/components/views/AutomationViews");
@@ -52,9 +53,37 @@ function AreaBody({ view }: { view: AreaView }) {
   }
 }
 
+/**
+ * Steps between the inspector and an area slide sideways: into an area from the right,
+ * back to the session from the left. The first view after mount does not move (the panel
+ * itself is sliding in).
+ */
+function Step({ id, children }: { id: string; children: ReactNode }) {
+  const last = useRef<{ id: string; changed: boolean }>({ id, changed: false });
+  if (last.current.id !== id) last.current = { id, changed: true };
+  const forward = id !== "inspector";
+  return (
+    <div
+      key={id}
+      className={cn("flex min-h-0 flex-1 flex-col", last.current.changed && "hespa-enter-x")}
+      style={{ "--enter-x": forward ? "16px" : "-16px" } as CSSProperties}
+    >
+      {children}
+    </div>
+  );
+}
+
 export function RightPanelContent() {
-  const { activeView, setActiveView } = useHespa();
-  if (!isAreaView(activeView)) return <SessionInspector />;
+  const { activeView } = useHespa();
+  return (
+    <Step id={isAreaView(activeView) ? activeView : "inspector"}>
+      {isAreaView(activeView) ? <AreaContent view={activeView} /> : <SessionInspector />}
+    </Step>
+  );
+}
+
+function AreaContent({ view: activeView }: { view: AreaView }) {
+  const { setActiveView } = useHespa();
   return (
     <div className="safe-top safe-bottom flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-12 shrink-0 items-center gap-1 border-b border-border py-1.5 pl-1.5 pr-2">

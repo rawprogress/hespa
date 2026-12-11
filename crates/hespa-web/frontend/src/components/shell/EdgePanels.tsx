@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -37,6 +38,7 @@ import {
   type Side,
   type WidthKey,
 } from "@/lib/panels";
+import { flipX, layoutCenterX } from "@/lib/motion";
 import { isEditableTarget, isMacPlatform, matchShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 
@@ -142,6 +144,19 @@ export function PanelsProvider({ open, onOpenChange, rightArea, wideArea, childr
     }),
     [open, docked, modes]
   );
+
+  // The chat (#hespa-main) glides into its new place when a panel docks, undocks or changes
+  // size between inspector and area, instead of jumping.
+  const mainCenter = useRef<number | null>(null);
+  const rightIsArea = rightArea !== null;
+  useLayoutEffect(() => {
+    const main = document.getElementById("hespa-main");
+    if (main && mainCenter.current !== null) flipX(main, mainCenter.current);
+  }, [docked.left, docked.right, rightIsArea, expanded]);
+  useLayoutEffect(() => {
+    const main = document.getElementById("hespa-main");
+    if (main) mainCenter.current = layoutCenterX(main);
+  });
 
   // Latest values for timers and global listeners.
   const live = useRef({ open, mode, docked, isMobile, canHover, onOpenChange });
@@ -318,7 +333,7 @@ export function PanelsProvider({ open, onOpenChange, rightArea, wideArea, childr
       pinned,
       docked,
       widths,
-      rightIsArea: rightArea !== null,
+      rightIsArea,
       expanded,
       open: openPanel,
       close: closePanel,
@@ -338,7 +353,7 @@ export function PanelsProvider({ open, onOpenChange, rightArea, wideArea, childr
       pinned,
       docked,
       widths,
-      rightArea,
+      rightIsArea,
       expanded,
       openPanel,
       closePanel,
@@ -483,6 +498,8 @@ export function EdgePanel({
     wasVisible.current = visible;
   }, [visible, triggerRef]);
 
+  const swipe = useSwipeToDismiss(ref, side, p.isMobile && !area && visible, () => p.close(side));
+
   let width: number | undefined;
   if (!p.isMobile) {
     width = area ? (p.expanded ? expandedPanelWidth(window.innerWidth) : p.widths.area) : p.widths[side];
@@ -503,12 +520,13 @@ export function EdgePanel({
       data-docked={docked || undefined}
       onMouseEnter={() => m === "hover" && p.hoverEnter(side)}
       onMouseLeave={() => m === "hover" && p.hoverLeave(side)}
+      {...swipe}
       style={width ? { width } : undefined}
       className={cn(
         "hespa-edge-panel flex flex-col overflow-hidden bg-popover text-popover-foreground outline-none",
         p.isMobile
           ? cn(
-              "fixed inset-y-0 z-50 shadow-xl",
+              "fixed inset-y-0 z-50 touch-pan-y shadow-xl",
               area
                 ? "inset-x-0 w-full"
                 : cn(
@@ -517,7 +535,7 @@ export function EdgePanel({
                   )
             )
           : docked
-            ? cn("relative my-2 shrink-0 rounded-2xl border border-border shadow-sm", side === "left" ? "ml-2" : "mr-2")
+            ? cn("relative z-10 my-2 shrink-0 rounded-2xl border border-border shadow-sm", side === "left" ? "ml-2" : "mr-2")
             : cn(
                 "fixed bottom-2 top-2 z-50 max-w-[calc(100vw-1rem)] rounded-2xl border border-border shadow-xl",
                 side === "left" ? "left-2" : "right-2"
@@ -528,6 +546,70 @@ export function EdgePanel({
       {!p.isMobile && <ResizeHandle side={side} widthKey={area ? "area" : side} />}
     </aside>
   );
+}
+
+/**
+ * Mobile: drag a floating panel back toward its edge to dismiss it. It follows the finger
+ * (with resistance the other way); a quick flick or a drag past a third of its width
+ * closes it, otherwise it springs back.
+ */
+function useSwipeToDismiss(
+  ref: RefObject<HTMLElement | null>,
+  side: Side,
+  enabled: boolean,
+  onDismiss: () => void
+) {
+  const drag = useRef<{ id: number; x: number; y: number; t: number; dx: number; active: boolean } | null>(null);
+  if (!enabled) return {};
+  const sign = side === "left" ? -1 : 1;
+  const reset = (el: HTMLElement) => {
+    el.style.transition = "";
+    el.style.transform = "";
+  };
+  return {
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      if (e.pointerType !== "touch" || drag.current) return;
+      drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), dx: 0, active: false };
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      const d = drag.current;
+      const el = ref.current;
+      if (!d || !el || e.pointerId !== d.id) return;
+      const dx = e.clientX - d.x;
+      const dy = e.clientY - d.y;
+      if (!d.active) {
+        if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy) * 1.2) {
+          if (Math.abs(dy) > 12) drag.current = null; // a vertical scroll
+          return;
+        }
+        d.active = true;
+        d.t = performance.now();
+        d.x = e.clientX;
+        el.setPointerCapture(e.pointerId);
+        el.style.transition = "none";
+        return;
+      }
+      // Toward the edge: 1:1. Away from it: damped.
+      const toward = dx * sign > 0;
+      d.dx = toward ? dx : dx * 0.15;
+      el.style.transform = `translateX(${d.dx}px)`;
+    },
+    onPointerUp: (e: ReactPointerEvent<HTMLElement>) => {
+      const d = drag.current;
+      const el = ref.current;
+      drag.current = null;
+      if (!d || !el || !d.active || e.pointerId !== d.id) return;
+      const distance = d.dx * sign;
+      const velocity = distance / Math.max(1, performance.now() - d.t);
+      reset(el);
+      if (velocity > 0.11 || distance > el.offsetWidth / 3) onDismiss();
+    },
+    onPointerCancel: () => {
+      const el = ref.current;
+      drag.current = null;
+      if (el) reset(el);
+    },
+  };
 }
 
 function ResizeHandle({ side, widthKey }: { side: Side; widthKey: WidthKey }) {
@@ -541,12 +623,14 @@ function ResizeHandle({ side, widthKey }: { side: Side; widthKey: WidthKey }) {
     const startW = current;
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
+    el.dataset.dragging = "";
     if (widthKey === "area") setExpanded(false);
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
     const move = (ev: PointerEvent) =>
       setWidth(widthKey, startW + (side === "left" ? ev.clientX - startX : startX - ev.clientX));
     const up = () => {
+      delete el.dataset.dragging;
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
       el.removeEventListener("pointermove", move);
@@ -583,7 +667,7 @@ function ResizeHandle({ side, widthKey }: { side: Side; widthKey: WidthKey }) {
         side === "left" ? "right-0" : "left-0"
       )}
     >
-      <span className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 rounded-full bg-transparent transition-colors group-hover:bg-border-strong group-focus-visible:bg-ring" />
+      <span className="hespa-resize-grip absolute inset-y-0 left-[calc(50%-1px)] w-0.5 rounded-full bg-signal/70 shadow-[0_0_10px_var(--signal)] group-focus-visible:bg-ring" />
     </div>
   );
 }

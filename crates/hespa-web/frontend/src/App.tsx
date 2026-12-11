@@ -18,6 +18,8 @@ import {
 } from "@/components/UpdateUI";
 import { Button } from "@/components/ui/button";
 import type { Side } from "@/lib/panels";
+import { useExitList } from "@/lib/motion";
+import { cn } from "@/lib/utils";
 import { HespaProvider, useHespa } from "@/lib/store";
 import { VIEW_TITLES, isWideView } from "@/lib/views";
 import { lazyNamed, preloadLazyChunks } from "@/lib/lazy";
@@ -47,6 +49,8 @@ const MaintenanceDialog = lazyNamed(
   () => import("@/components/MaintenanceDialog"),
   "MaintenanceDialog"
 );
+
+const toastKey = (t: { text: string }) => t.text;
 
 function WorkspaceShell() {
   const {
@@ -83,6 +87,9 @@ function WorkspaceShell() {
     lightbox,
     confirmDialog,
   } = useHespa();
+  // The outgoing toast slides away while a replacement springs in.
+  const toastItems = useMemo(() => (toast ? [toast] : []), [toast]);
+  const toastList = useExitList(toastItems, toastKey, 160);
   // Any of the dialogs in `WorkspaceModals` (New/Edit Bot, thread, room, host, search,
   // goal, loop, worktree result, rewind, lightbox, confirm).
   const workspaceModalOpen =
@@ -122,6 +129,12 @@ function WorkspaceShell() {
   const panelOpen = useMemo(() => ({ left: navPanelOpen, right: rightOpen }), [navPanelOpen, rightOpen]);
 
   useEffect(() => preloadLazyChunks(), []);
+  // First paint only: the shell settles in once (see `.hespa-boot` in index.css).
+  const [booting, setBooting] = useState(true);
+  useEffect(() => {
+    const t = window.setTimeout(() => setBooting(false), 700);
+    return () => window.clearTimeout(t);
+  }, []);
 
   return (
     <PanelsProvider
@@ -130,14 +143,14 @@ function WorkspaceShell() {
       rightArea={area}
       wideArea={isWideView(activeView)}
     >
-      <div className="flex h-full w-full overflow-hidden bg-background text-foreground">
+      <div className={cn("flex h-full w-full overflow-hidden bg-background text-foreground", booting && "hespa-boot")}>
         {/* Navigation: floats in from the left, or docked when pinned */}
         <EdgePanel side="left" label="Workspace navigation">
           <SidebarContent controls={<PanelControls side="left" />} />
         </EdgePanel>
 
         {/* The chat stays in the middle; everything else opens in a panel beside it */}
-        <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        <main id="hespa-main" className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
           <Topbar />
           <ConnectionBanner />
 
@@ -146,11 +159,13 @@ function WorkspaceShell() {
               and keyboard); desktop: bottom-right, above the composer. */}
           <div className="pointer-events-none absolute inset-x-[max(1rem,env(safe-area-inset-left))] top-[calc(3.5rem+env(safe-area-inset-top))] z-[60] flex flex-col items-center gap-2 lg:inset-x-auto lg:right-[max(1.5rem,env(safe-area-inset-right))] lg:top-auto lg:bottom-[calc(8.5rem+env(safe-area-inset-bottom))] lg:w-max lg:max-w-[420px] lg:items-end [&>*]:pointer-events-auto">
             <UpdateReloadNotice />
-            {toast && (
+            {toastList.map(({ key, item: toast, leaving }) => (
               <div
                 role="status"
-                aria-live="polite"
-                key={toast.text}
+                aria-live={leaving ? "off" : "polite"}
+                key={key}
+                data-leaving={leaving || undefined}
+                inert={leaving || undefined}
                 className="hespa-toast flex min-h-10 max-w-full items-center gap-2.5 rounded-xl border border-border bg-popover py-1.5 pl-3 pr-1.5 text-sm text-popover-foreground shadow-lg"
               >
                 {toast.ok ? (
@@ -180,7 +195,7 @@ function WorkspaceShell() {
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
-            )}
+            ))}
           </div>
 
           <Timeline onPrefillComposer={setComposerPrefill} />
