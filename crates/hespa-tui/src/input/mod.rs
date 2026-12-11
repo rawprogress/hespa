@@ -214,6 +214,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
                 predicate,
                 object,
                 field,
+                ..
             } => match *field {
                 0 => subject.push_str(&single_line),
                 1 => predicate.push_str(&single_line),

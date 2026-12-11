@@ -1,5 +1,16 @@
 use super::*;
 
+/// "Shared across all bots" or "Bot: <name>" for the scope of a new fact.
+fn remember_scope_label(state: &AppState, scope: Option<uuid::Uuid>) -> String {
+    match scope {
+        None => "Shared across all bots".to_owned(),
+        Some(id) => state.bots.iter().find(|b| b.id == id).map_or_else(
+            || "Bot: (removed)".to_owned(),
+            |b| format!("Bot: {}", b.name),
+        ),
+    }
+}
+
 pub(super) fn draw_memory_modal(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -128,6 +139,7 @@ pub(super) fn draw_memory_modal(
             predicate,
             object,
             field,
+            scope,
         } => {
             let layout = Layout::default()
                 .direction(Direction::Vertical)
@@ -159,10 +171,20 @@ pub(super) fn draw_memory_modal(
                 modal_field("Predicate", predicate, *field == 1, t),
                 Line::from(""),
                 modal_field("Object", object, *field == 2, t),
+                Line::from(""),
+                modal_field(
+                    "Scope",
+                    &remember_scope_label(state, *scope),
+                    *field == 3,
+                    t,
+                ),
             ];
             frame.render_widget(Paragraph::new(form), layout[1]);
             frame.render_widget(
-                Paragraph::new(modal_hint("Tab next   Enter save   Esc back", t)),
+                Paragraph::new(modal_hint(
+                    "Tab next   ←/→ scope   Enter save   Esc back",
+                    t,
+                )),
                 layout[2],
             );
         }

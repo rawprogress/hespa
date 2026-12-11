@@ -15,6 +15,8 @@ pub enum MemoryAction {
     },
     /// Record a bi-temporal fact: either 3 args (`<subject> <predicate> <object>`)
     /// or a single note (`"<free text>"` or `"<subject> | <predicate> | <object>"`).
+    /// The fact is shared across all bots unless `--bot` names the bot it belongs to
+    /// (like `/remember` in a bot's conversation and the scope picker in the TUI and Web).
     Remember {
         /// Subject (in 3-arg form) or full note / `"subject | predicate | object"` (in 1-arg form).
         subject: String,
@@ -24,6 +26,9 @@ pub enum MemoryAction {
         object: Option<String>,
         #[arg(long)]
         inferred: bool,
+        /// Bot name or id the fact belongs to (default: shared across all bots).
+        #[arg(long)]
+        bot: Option<String>,
     },
     Confirm {
         /// Fact id or unique id prefix (as `memory list` shows it).
@@ -231,8 +236,13 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
             predicate,
             object,
             inferred,
+            bot,
         } => {
             let (subject, predicate, object) = parse_cli_remember_args(subject, predicate, object)?;
+            let bot = match bot.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+                Some(name) => Some(crate::client::find_bot_by_name_or_id(&mut ws, name).await?),
+                None => None,
+            };
             let epistemic = if inferred {
                 EpistemicState::Inferred
             } else {
@@ -242,7 +252,7 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
                 &mut ws,
                 &ClientFrame::RememberMemory {
                     spec: RememberFactSpec {
-                        bot_id: None,
+                        bot_id: bot.as_ref().map(|b| b.id),
                         subject,
                         predicate,
                         object,
@@ -262,12 +272,14 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
             {
                 ServerFrame::MemoryUpdated { fact } => {
                     println!(
-                        "Stored fact {} ({} · {} → {}, {}).",
+                        "Stored fact {} ({} · {} → {}, {}; {}).",
                         fact.id,
                         fact.subject,
                         fact.predicate,
                         fact.object,
-                        fact.epistemic.as_str()
+                        fact.epistemic.as_str(),
+                        bot.as_ref()
+                            .map_or_else(|| "shared".to_owned(), |b| format!("bot {}", b.name))
                     );
                 }
                 ServerFrame::Error { message, .. } => bail!("{message}"),

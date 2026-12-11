@@ -455,11 +455,14 @@ pub enum MemoryModalMode {
         subject: String,
         scroll: u16,
     },
+    /// `a`: a new fact. `scope` is the bot it belongs to (`None` = shared across all
+    /// bots, the default); field 3 cycles it with ←/→ or Space.
     Remember {
         subject: String,
         predicate: String,
         object: String,
         field: usize,
+        scope: Option<uuid::Uuid>,
     },
     /// Contradicting, low-confidence and stale facts (`R`).
     Review {

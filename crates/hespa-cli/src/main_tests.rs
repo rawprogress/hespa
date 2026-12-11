@@ -1768,8 +1768,24 @@ fn parses_antigravity_engine_agy_bin_and_memory_remember_forms() -> Result<()> {
                 predicate: None,
                 object: None,
                 inferred: false,
+                bot: None,
             }
         }) if subject == "Always run clippy"
+    ));
+
+    let mem_bot = Cli::try_parse_from([
+        "hespa",
+        "memory",
+        "remember",
+        "--bot",
+        "coder",
+        "Always run clippy",
+    ])?;
+    assert!(matches!(
+        mem_bot.command,
+        Some(Commands::Memory {
+            action: MemoryAction::Remember { bot: Some(ref bot), .. }
+        }) if bot == "coder"
     ));
 
     let mem_triple = Cli::try_parse_from([
@@ -1788,6 +1804,7 @@ fn parses_antigravity_engine_agy_bin_and_memory_remember_forms() -> Result<()> {
                 predicate: Some(ref pred),
                 object: Some(ref obj),
                 inferred: false,
+                bot: None,
             }
         }) if subject == "deploy" && pred == "region" && obj == "eu-central-1"
     ));

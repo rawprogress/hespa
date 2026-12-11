@@ -1072,6 +1072,7 @@ async fn handle_memory_modal_key(
                             predicate: String::new(),
                             object: String::new(),
                             field: 0,
+                            scope: None,
                         },
                     };
                 }
@@ -1451,7 +1452,8 @@ async fn handle_memory_modal_key(
             }
         }
         MemoryModalMode::Remember { .. } => {
-            let mut submitted: Option<(String, String, String)> = None;
+            let mut submitted: Option<(String, String, String, Option<Uuid>)> = None;
+            let bot_ids: Vec<Uuid> = state.bots.iter().map(|b| b.id).collect();
             if let Modal::Memory {
                 mode:
                     MemoryModalMode::Remember {
@@ -1459,19 +1461,23 @@ async fn handle_memory_modal_key(
                         predicate,
                         object,
                         field,
+                        scope,
                     },
                 ..
             } = &mut state.modal
             {
                 match key.code {
-                    KeyCode::Tab | KeyCode::Down => *field = (*field + 1) % 3,
-                    KeyCode::BackTab | KeyCode::Up => *field = (*field + 2) % 3,
+                    KeyCode::Tab | KeyCode::Down => *field = (*field + 1) % 4,
+                    KeyCode::BackTab | KeyCode::Up => *field = (*field + 3) % 4,
+                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if *field == 3 => {
+                        *scope = cycle_scope(*scope, &bot_ids, key.code == KeyCode::Left);
+                    }
                     KeyCode::Enter => {
                         let s = subject.trim().to_owned();
                         let p = predicate.trim().to_owned();
                         let o = object.trim().to_owned();
                         if !s.is_empty() && !p.is_empty() && !o.is_empty() {
-                            submitted = Some((s, p, o));
+                            submitted = Some((s, p, o, *scope));
                         }
                     }
                     KeyCode::Backspace => match *field {
@@ -1495,9 +1501,9 @@ async fn handle_memory_modal_key(
                     _ => {}
                 }
             }
-            if let Some((subject, predicate, object)) = submitted {
+            if let Some((subject, predicate, object, bot_id)) = submitted {
                 let spec = RememberFactSpec {
-                    bot_id: None,
+                    bot_id,
                     subject: subject.clone(),
                     predicate: predicate.clone(),
                     object: object.clone(),
@@ -1513,7 +1519,7 @@ async fn handle_memory_modal_key(
                         0,
                         MemoryFact {
                             id: Uuid::new_v4(),
-                            bot_id: None,
+                            bot_id,
                             subject: subject.clone(),
                             predicate,
                             object,
@@ -1544,6 +1550,19 @@ async fn handle_memory_modal_key(
             }
         }
     }
+}
+
+/// Next scope of a new fact: shared → each bot in turn → shared (`back` goes the other way).
+pub(super) fn cycle_scope(scope: Option<Uuid>, bots: &[Uuid], back: bool) -> Option<Uuid> {
+    let mut order: Vec<Option<Uuid>> = vec![None];
+    order.extend(bots.iter().copied().map(Some));
+    let pos = order.iter().position(|s| *s == scope).unwrap_or(0);
+    let next = if back {
+        (pos + order.len() - 1) % order.len()
+    } else {
+        (pos + 1) % order.len()
+    };
+    order[next]
 }
 
 async fn handle_rooms_modal_key(

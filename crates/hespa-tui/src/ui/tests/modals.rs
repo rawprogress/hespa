@@ -153,11 +153,13 @@ fn renders_v03_memory_audit_rooms_rewind_diff_create_job_and_library_modals_clea
             predicate: "theme".to_owned(),
             object: "neutral".to_owned(),
             field: 2,
+            scope: None,
         },
     };
     let mem_form = render_to_string(120, 34, &state);
     assert!(mem_form.contains("+ Remember"));
     assert!(mem_form.contains("Subject"));
+    assert!(mem_form.contains("Shared across all bots"));
     assert!(mem_form.contains("Predicate"));
     assert!(mem_form.contains("Object"));
 
