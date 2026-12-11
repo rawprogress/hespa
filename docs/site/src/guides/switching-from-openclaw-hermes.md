@@ -51,7 +51,7 @@
 
 5. **Restart the daemon** if channel sections were added, so the bridges start: `hespa daemon stop && hespa daemon start` (or restart the OS service).
 
-6. **Check the result** in any client: `hespa bot list`, `hespa memory list`, `hespa library list`, `hespa job list`, the TUI sidebar, or the Web PWA.
+6. **Check the result** in any client: `hespa bot list`, `hespa memory list`, `hespa library list`, `hespa job list`, the TUI sidebar, or the Web PWA navigation panel.
 
 ## What is imported
 

@@ -27,7 +27,7 @@ hespa bot create reviewer --engine codex --permissions accept-edits
 hespa bot create pair --acp-preset opencode --permissions manual
 ```
 
-In the TUI press `Ctrl+N`; in the Web PWA use **+** → *New bot* at the top of the sidebar (or the **+** next to *Bots*).
+In the TUI press `Ctrl+N`; in the Web PWA open the navigation panel (icon at the top left, or `⌘/Ctrl+B`) and use **+** → *New bot* (or the **+** next to *Bots*).
 
 The bot's workspace is created under `~/hespa/bots/coder`. It is an ordinary directory:
 you can `cd` into it and run `claude` yourself at any time, with or without Hespa.
