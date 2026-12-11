@@ -372,27 +372,36 @@ async fn sw_handler() -> impl IntoResponse {
     )
 }
 
+/// Splits a `Host` header or origin authority into host and optional port. Anything
+/// that is not a plain `host[:port]` / `[v6][:port]` (userinfo, path, query, fragment,
+/// whitespace, unbracketed IPv6) is rejected so it can never pass as a loopback host.
 fn parse_authority(authority: &str) -> Option<(&str, Option<u16>)> {
     let trimmed = authority.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty()
+        || trimmed.contains(['/', '?', '#', '@'])
+        || trimmed.chars().any(char::is_whitespace)
+    {
         return None;
     }
     if let Some(rest) = trimmed.strip_prefix('[') {
         let (host, after) = rest.split_once(']')?;
+        if host.is_empty() || host.contains(['[', ']']) {
+            return None;
+        }
         if after.is_empty() {
             return Some((host, None));
         }
         let port = after.strip_prefix(':')?.parse::<u16>().ok()?;
         return Some((host, Some(port)));
     }
-    if let Some((host, port_str)) = trimmed.rsplit_once(':')
-        && !host.contains(':')
-        && !port_str.is_empty()
-    {
-        let port = port_str.parse::<u16>().ok()?;
-        return Some((host, Some(port)));
+    let (host, port) = match trimmed.split_once(':') {
+        Some((host, port_str)) => (host, Some(port_str.parse::<u16>().ok()?)),
+        None => (trimmed, None),
+    };
+    if host.is_empty() || host.contains(['[', ']']) {
+        return None;
     }
-    Some((trimmed, None))
+    Some((host, port))
 }
 
 fn parse_origin(origin: &str) -> Option<(&str, Option<u16>, u16)> {
@@ -1907,5 +1916,136 @@ mod tests {
         assert!(res.status_line.contains("200 OK"));
         assert!(res.body.contains("Hespa"));
         Ok(())
+    }
+}
+
+/// Property tests for the upload `Origin`/`Host` guard.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod origin_proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn headers(origin: Option<&str>, host: Option<&str>) -> Option<HeaderMap> {
+        let mut map = HeaderMap::new();
+        if let Some(origin) = origin {
+            map.insert(header::ORIGIN, HeaderValue::from_str(origin).ok()?);
+        }
+        if let Some(host) = host {
+            map.insert(header::HOST, HeaderValue::from_str(host).ok()?);
+        }
+        Some(map)
+    }
+
+    fn noisy() -> impl Strategy<Value = String> {
+        proptest::collection::vec(
+            prop_oneof![
+                Just(':'),
+                Just('/'),
+                Just('['),
+                Just(']'),
+                Just('@'),
+                Just('#'),
+                Just('?'),
+                Just('.'),
+                Just(' '),
+                Just('\t'),
+                proptest::char::range('0', '9'),
+                proptest::char::range('a', 'z'),
+                any::<char>(),
+            ],
+            0..40,
+        )
+        .prop_map(|chars| chars.into_iter().collect())
+    }
+
+    fn host() -> impl Strategy<Value = String> {
+        prop_oneof![
+            "[a-z][a-z0-9-]{0,10}(\\.[a-z][a-z0-9-]{0,10}){0,3}",
+            (any::<u8>(), any::<u8>(), any::<u8>(), any::<u8>())
+                .prop_map(|(a, b, c, d)| format!("{a}.{b}.{c}.{d}")),
+            any::<[u16; 8]>().prop_map(|s| format!(
+                "[{}]",
+                std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
+            )),
+            Just("localhost".to_owned()),
+            Just("[::1]".to_owned()),
+            Just("127.0.0.1".to_owned()),
+        ]
+    }
+
+    fn authority(host: &str, port: Option<u16>) -> String {
+        port.map_or_else(|| host.to_owned(), |p| format!("{host}:{p}"))
+    }
+
+    /// Regression input from `authorities_with_extra_parts_never_pass_as_loopback`.
+    #[test]
+    fn authority_with_fragment_is_not_loopback() {
+        let map = headers(Some("http://evil.com#.localhost"), None).unwrap();
+        assert!(validate_upload_origin(&map).is_err());
+        let map = headers(None, Some("evil.com#.localhost")).unwrap();
+        assert!(is_non_loopback_request(&map));
+    }
+
+    proptest! {
+        #[test]
+        fn parsers_never_panic_and_yield_plain_hosts(raw in noisy(), scheme in prop_oneof![
+            Just(""), Just("http://"), Just("https://")
+        ]) {
+            let origin = format!("{scheme}{raw}");
+            for host in parse_origin(&origin).map(|o| o.0).into_iter()
+                .chain(parse_authority(&raw).map(|a| a.0))
+            {
+                prop_assert!(!host.is_empty());
+                prop_assert!(!host.contains(['/', '?', '#', '@', '[', ']']));
+                prop_assert!(!host.chars().any(char::is_whitespace));
+            }
+            if let Some(map) = headers(Some(&origin), Some(&raw)) {
+                let _ = validate_upload_origin(&map);
+                let _ = is_non_loopback_request(&map);
+            }
+        }
+
+        #[test]
+        fn origin_round_trips(host in host(), port in proptest::option::of(any::<u16>()), tls in any::<bool>()) {
+            let scheme = if tls { "https" } else { "http" };
+            let origin = format!("{scheme}://{}", authority(&host, port));
+            let (parsed_host, parsed_port, default_port) = parse_origin(&origin).unwrap();
+            prop_assert_eq!(parsed_host, host.trim_start_matches('[').trim_end_matches(']'));
+            prop_assert_eq!(parsed_port, port);
+            prop_assert_eq!(default_port, if tls { 443 } else { 80 });
+        }
+
+        #[test]
+        fn foreign_origin_is_rejected(
+            origin_host in host(),
+            req_host in host(),
+            origin_port in proptest::option::of(any::<u16>()),
+            req_port in proptest::option::of(any::<u16>()),
+        ) {
+            let origin = format!("http://{}", authority(&origin_host, origin_port));
+            let map = headers(Some(&origin), Some(&authority(&req_host, req_port))).unwrap();
+            let bare = |h: &str| h.trim_start_matches('[').trim_end_matches(']').to_owned();
+            let same_port = origin_port.unwrap_or(80) == req_port.unwrap_or(80);
+            let same_host = bare(&origin_host) == bare(&req_host)
+                || (is_loopback_host(&bare(&origin_host)) && is_loopback_host(&bare(&req_host)));
+            prop_assert_eq!(validate_upload_origin(&map).is_ok(), same_host && same_port);
+        }
+
+        #[test]
+        fn authorities_with_extra_parts_never_pass_as_loopback(
+            evil in "[a-z]{1,10}\\.(com|net|org)",
+            trick in prop_oneof![
+                Just("{evil}@localhost"), Just("localhost@{evil}"), Just("{evil}#.localhost"),
+                Just("{evil}?.localhost"), Just("localhost.{evil}"), Just("{evil} .localhost"),
+                Just("127.0.0.1.{evil}"),
+            ],
+        ) {
+            let origin = format!("http://{}", trick.replace("{evil}", &evil));
+            let map = headers(Some(&origin), None).unwrap();
+            prop_assert!(validate_upload_origin(&map).is_err(), "accepted {origin}");
+            let map = headers(None, Some(&trick.replace("{evil}", &evil))).unwrap();
+            prop_assert!(is_non_loopback_request(&map));
+        }
     }
 }

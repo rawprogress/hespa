@@ -1,0 +1,43 @@
+# cargo-fuzz targets for Hespa's untrusted-input parsers. Not a workspace member: nothing
+# here is built by `cargo build`, `cargo test` or CI. See README.md.
+[package]
+name = "hespa-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+hespa-channels = { path = "../crates/hespa-channels" }
+hespa-engine = { path = "../crates/hespa-engine" }
+hespa-proto = { path = "../crates/hespa-proto" }
+serde_json = "1"
+toml = "0.8"
+
+# Keep this crate out of the main workspace.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "engine_lines"
+path = "fuzz_targets/engine_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_toml"
+path = "fuzz_targets/config_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chat_commands"
+path = "fuzz_targets/chat_commands.rs"
+test = false
+doc = false
+bench = false

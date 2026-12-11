@@ -18,9 +18,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **The Web PWA loads faster.** Views and dialogs that are not on screen at start (Jobs, Hooks, Cockpit, Kanban, Playbooks, Memory, the workspace views, New/Edit Bot and the other workspace dialogs, the command palette, onboarding, recipes, devices, channels, identity, Hub, shortcuts, maintenance, diff review, Evolution) load as separate chunks, and React and Radix UI get their own long-lived chunks. JavaScript needed for the first screen drops from 1,090 KB to 734 KB (gzip: 304 KB to 221 KB); the rest is fetched in the background once the page is idle. The daemon serves the chunks from `/chunks/` with `Cache-Control: public, max-age=31536000, immutable`, so after an update the browser only downloads the chunks that changed. The service worker (cache `hespa-pwa-shell-v4`) precaches every chunk, so all views keep working offline, and drops chunks of earlier builds.
 - **Minimum supported Rust is now 1.91** (`rust-version`; the locked dependencies already required it). A new `msrv` CI job checks the workspace on exactly that version, and `rust-toolchain.toml` pins development and CI to the stable channel with `rustfmt` and `clippy`.
 
+### Security
+- ACP file writes (`fs/write_text_file`) refuse symlinked path components that do not resolve and open files with `O_NOFOLLOW`.
+- The Web PWA upload origin check now uses the same strict `Origin`/`Host` parsing as the daemon.
+
+### Fixed
+- Chat bridges no longer panic on `/loop` with an interval token ending in a non-ASCII character (`/loop é check the build`).
+- Knowledge document names ending in a multi-byte character (`😀`) no longer panic the daemon.
+- The demo Mission Control (TUI) lists its rows in a stable order.
+
 ### Internal
 - The Web PWA frontend is linted with ESLint (flat config: `typescript-eslint`, `react-hooks`, `react-refresh`; no formatting rules) in `make check` and CI (`pnpm lint`).
 - `.gitattributes` marks the built Web PWA assets, the generated TypeScript bindings, the generated reference docs and lockfiles as `linguist-generated`, so GitHub collapses them in diffs.
+- Property tests (`proptest`, dev-only) for the `Origin` guards, all engine stream parsers and JSON-RPC framing (fixture mutations, event serde round trips), ACP file path checks, daemon path containment (`@file`/`@folder`, deliverables, `channel_send` files, knowledge vault, playbooks), `deliver_to` / `[[routes]]` round trips, config validation and the channel bridges (message splitting, Telegram HTML, commands, button payloads, email, Signal, Matrix). `PROPTEST_CASES` raises the case counts for local runs.
+- TUI render snapshots with `insta` for chat (tool cards, diff, permission prompt), Needs You, Mission Control, quota, bot and endpoint forms, the command menu and palette, and the dark and light theme; review with `cargo insta review` (see CONTRIBUTING).
+- Optional `cargo-fuzz` targets in `fuzz/` (excluded from the workspace and CI) for engine output, `config.toml` and chat commands.
 
 ## [0.5.4] - 2026-12-11
 

@@ -1,0 +1,40 @@
+---
+source: crates/hespa-tui/src/ui/snapshot_tests.rs
+expression: "text(W, H, &state)"
+---
+  ◆ HESPA       ● macbook-p… │  ◆ Quota & Utilization           ! 1 config  ctx 15%  quota 61%   ↑ v99.0.0   DEMO   ⌘K
+   + Bot   + Worktree        │──────────────────────────────────────────────────────────────────────────────────────────
+─────────────────────────────│
+  AGENTS  5                  │
+▎ ◆ architect       claude 1 │   Engine limits
+   │ Main ◆                  │   Claude Code               ok · observed 2m ago
+   └ ⎇ sqlite-fts5-bench ✓ 1 │     5-hour                       ███████▋░░░░░░░░░░░░   38%   resets HH:MM
+   └ ws-auth-audit ⏸ ⏵2      │     weekly                       ████▊░░░░░░░░░░░░░░░   24%   resets Ddd HH:MM
+  ⠋ ops              codex 2 │     Opus weekly                  ████████████▎░░░░░░░   61%   resets Ddd HH:MM
+  ● research             agy │   Codex CLI (plus)          near limit · observed 2m ago
+  ● coder                acp │     5-hour                       ████████████████▊░░░   84%   resets HH:MM
+  ● local                acp │     weekly                       █████████▍░░░░░░░░░░   47%   resets Ddd HH:MM
+                             │   Antigravity CLI           ok · observed 2m ago
+                             │     Gemini Models 5-hour         ██▍░░░░░░░░░░░░░░░░░   12%   resets HH:MM
+                             │     Gemini Models weekly         ███████████▍░░░░░░░░   57%   resets Ddd HH:MM
+                             │     Claude and GPT models weekly ██████████░░░░░░░░░░   50%   resets Ddd HH:MM
+                             │   ACP agent                 not reported by this engine
+                             │
+                             │   Cache Hit     ████████████▌░  89.2%     Total Spend  $0.1425
+                             │   Activity      ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣶⣶⣶⣶⣶⣶⣶⣶
+                             │
+                             │   Bot               Turns     Input    Output     Cached       Cost
+                             │   ──────────────────────────────────────────────────────────────
+                             │   architect            14      2.5k      6.2k     248.0k $   0.0980
+                             │   ops                   9      1.3k      2.9k     112.4k $   0.0445
+                             │
+                             │
+─────────────────────────────│
+  WORKSPACE                  │
+  Needs you 13  Running 9    │
+  Chat          Kanban 8     │
+  Playbooks     Memory       │
+  Rooms         Jobs         │
+  Inbox 3       Hooks        │
+  Audit         Hosts        │   r refresh engine limits   Esc close
+  Evolution 1                │ / commands   Ctrl+K menu   Ctrl+P inbox   Tab focus

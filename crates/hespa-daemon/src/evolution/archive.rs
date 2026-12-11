@@ -308,10 +308,10 @@ async fn ensure_worktrees_excluded(repo_dir: &Path) {
 pub(crate) fn parse_porcelain_paths(porcelain: &str) -> Vec<String> {
     let mut paths = Vec::new();
     for line in porcelain.lines() {
-        if line.len() < 4 {
+        // `XY path`; `get` so a non-ASCII status column cannot panic.
+        let Some(raw) = line.get(3..).map(str::trim) else {
             continue;
-        }
-        let raw = line[3..].trim();
+        };
         if raw.is_empty() {
             continue;
         }

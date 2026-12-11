@@ -35,6 +35,9 @@ mod screenshot_tests;
 mod sidebar;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
+mod snapshot_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests;
 pub(crate) mod widgets;
 

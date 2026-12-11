@@ -1,0 +1,40 @@
+---
+source: crates/hespa-tui/src/ui/snapshot_tests.rs
+expression: "text(W, H, &demo(Theme::neutral()))"
+---
+  ◆ HESPA       ● macbook-p… │  ◆ architect  /  Main   claude   docker · net:off     quota 61%   ↑ v99.0.0   DEMO   ⌘K
+   + Bot   + Worktree        │──────────────────────────────────────────────────────────────────────────────────────────
+─────────────────────────────│
+  AGENTS  5                  │    │ ▸ ✓ Bash · cargo test --workspace                                                  │
+▎ ◆ architect       claude 1 │    │ ▸ ✓ Edit · crates/hespa-daemon/src/server.rs                                       │
+   │ Main ◆                  │                                                                                         │
+   └ ⎇ sqlite-fts5-bench ✓ 1 │  ◆ architect   claude   HH:MM                                                           │
+   └ ws-auth-audit ⏸ ⏵2      │                                                                                         │
+  ⠋ ops              codex 2 │    ▎ Verification complete                                                              │
+  ● research             agy │                                                                                         ┃
+  ● coder                acp │    ▎ All workspace invariants hold under strict clippy and WAL concurrency.             ┃
+  ● local                acp │                                                                                         ┃
+                             │                                                                                         ┃
+                             │    Subsystem       │ Status │ Notes                                                     ┃
+                             │    ────────────────┼────────┼─────────────────────────────────                          ┃
+                             │    Claude Code CLI │ Ready  │ All built-in tools intact                                 ┃
+                             │    Harness-MCP     │ Ready  │ Loopback /mcp with Bearer tokens                          ┃
+                             │    SQLite Store    │ Ready  │ Exclusive lock + WAL + FTS5                               ┃
+                             │                                                                                         ┃
+                             │    ╭─  rust  ───────────────────  [copy] ─╮                                             ┃
+                             │    │ // Open single-owner durable store                                                 ┃
+                             │    │ let store = Store::open(&data_dir)?;                                               ┃
+                             │    │ let count = 24;                                                                    ┃
+                             │    ╰──────────────────────────────────────╯                                             ┃
+                             │                                                                                         ┃
+                             │    ┄ 1.8s · $0.0190 · 18in/142out · 28.4k cached                                        ┃
+                             │                                                                                         ┃
+─────────────────────────────│╭ Permission · Write ────────────────────────────────────────────────────── Tab to focus ╮
+  WORKSPACE                  ││ Cargo.toml                                                                             │
+  Needs you 13  Running 9    ││ [y] Allow once   [a] Always: auto-accept edits   [n] Reject                            │
+▎ Chat          Kanban 8     │╰────────────────────────────────────────────────────────────────────────────────────────╯
+  Playbooks     Memory       │  claude-opus-5-5  ·  effort: high  ·  manual  ·  queue   Ctrl+L · Ctrl+G · Shift+Tab · Ct
+  Rooms         Jobs         │ ────────────────────────────────────────────────────────────────────────────────────────
+  Inbox 3       Hooks        │ ▎ ▏Type a message, / for commands, or @ for context…
+  Audit         Hosts        │
+  Evolution 1                │ / commands   Ctrl+K menu   Ctrl+P inbox   Tab focus

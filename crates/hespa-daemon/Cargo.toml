@@ -51,5 +51,6 @@ strsim.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 tower = { version = "0.5", features = ["util"] }

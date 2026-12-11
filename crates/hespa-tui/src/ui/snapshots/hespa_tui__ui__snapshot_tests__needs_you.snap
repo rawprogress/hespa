@@ -1,0 +1,40 @@
+---
+source: crates/hespa-tui/src/ui/snapshot_tests.rs
+expression: "text(W, H, &state)"
+---
+  ◆ HESPA       ● macbook-p… │  ◆ Needs You                     ! 1 config  ctx 15%  quota 61%   ↑ v99.0.0   DEMO   ⌘K
+   + Bot   + Worktree        │──────────────────────────────────────────────────────────────────────────────────────────
+─────────────────────────────│
+  AGENTS  5                  │   NEEDS YOU  ·  13 waiting  ·  5 blocking an agent
+▎ ◆ architect       claude 1 │   hosts  ● build-box 1  ○ nas offline
+   │ Main ◆                  │   BLOCKING AN AGENT
+   └ ⎇ sqlite-fts5-bench ✓ 1 │  ▎ Plan review  Migrate the session store to WAL checkpoints                         6m
+   └ ws-auth-audit ⏸ ⏵2      │  ▎              build-box/infra  1. Add checkpoint job  2. Backfill  3. Verify restore
+  ⠋ ops              codex 2 │    Permission   Write wants to run                                                   #s
+  ● research             agy │                 architect · Main
+  ● coder                acp │    Permission   Bash wants to run                                                    #s
+  ● local                acp │                 architect · Main  npm test -- --watch=false
+                             │    Plan review  Add a response cache                                                 #s
+                             │                 architect · Main
+                             │    Question     Which database should the cache layer use?                           #s
+                             │                 architect · Main
+                             │
+                             │   NEEDS A DECISION
+                             │    Goal paused  Keep all workspace tests green                                    1h15m
+                             │                 architect  9/15 turns used
+                             │    Gate failed  Ship release notes                                                  42m
+                             │                 architect  quality gate `cargo test` failed: 2 tests failed
+                             │    Stalled      Benchmark Tailscale mesh relay                                      18m
+                             │                 architect  Turn watchdog: no engine activity for 20 minutes, 3 stalls …
+                             │    Job failed   tailscale-audit                                                     15m
+                             │                 ops  Timed out probing peer hetzner-eu after ##s
+                             │    Epic plan    Approve epic plan: default (2 tasks)                                 4m
+─────────────────────────────│                 hespa  Design rate-limit config schema · Enforce rate limits in the We…
+  WORKSPACE                  │
+▎ Needs you 13  Running 9    │   WHEN YOU HAVE TIME
+  Chat          Kanban 8     │    Review       Gate integrity: Paginate audit log API                              20m
+  Playbooks     Memory       │                 architect  Added `#[ignore` in `tests/audit_api.rs`
+  Rooms         Jobs         │    Inbox        SQLite FTS5 benchmark finished                                      12m
+  Inbox 3       Hooks        │                 architect  Median FTS5 latency is 1.8ms across 100k events with WAL + …
+  Audit         Hosts        │   y approve   n reject   a approve + auto-accept   R refresh   Esc close
+  Evolution 1                │ / commands   Ctrl+K menu   Ctrl+P inbox   Tab focus

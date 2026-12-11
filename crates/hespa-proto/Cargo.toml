@@ -25,4 +25,5 @@ ts = ["dep:ts-rs"]
 ws = ["dep:futures-util", "dep:tokio"]
 
 [dev-dependencies]
+proptest.workspace = true
 toml.workspace = true

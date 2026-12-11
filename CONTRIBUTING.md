@@ -80,6 +80,25 @@ make upgrade-smoke UPGRADE_ARGS="--db /path/to/hespa.db"   # upgrade a COPY of a
 
 `scripts/upgrade-smoke.sh` downloads the previous release (SHA-256 and minisign signature verified against the release key; needs `minisign`), starts it on a fresh scratch data dir with a fake Claude CLI and seeds a bot, sessions, a thread, a Kanban card, a routine with an Inbox result and memory. It then starts the current build (`--to`, default `<CARGO_TARGET_DIR or target>/release|debug/hespa`, built if missing) on the same data dir and asserts that the migrations ran with pre-migration backups, the CLI reads everything back (`bot list`, `session list`, `kanban list`, `job list`, `inbox list`, `memory recall`, `search`), a new turn works and the Web PWA index is served. `--db` skips seeding and upgrades a copy of the given `hespa.db` (and `memory.db` next to it); the copy is defused first (routines and hooks disabled, workspaces pointed into the scratch dir), and the original is only read. Everything runs in one temp dir (own `HOME`, XDG dirs, `bots_dir`, config) on `127.0.0.1:17650` (`--port`), with auto-update and update checks off; `--keep` keeps the scratch dir. The release workflow runs it on every target before publishing.
 
+### Property tests and render snapshots
+
+Parsers that take untrusted or engine input have [`proptest`](https://docs.rs/proptest) property tests: the WebSocket/upload `Origin` guard (`server/http_security.rs`, `hespa-web`), the engine stream parsers (`crates/hespa-engine/tests/parser_proptests.rs`), the ACP fs jail (`acp_fs_jail_proptests.rs`), path containment and name sanitizers in the daemon (`crates/hespa-daemon/src/proptests.rs`), `deliver_to` / `[[routes]]` (`crates/hespa-proto/tests/delivery_proptests.rs`) and the channel bridges (`crates/hespa-channels/src/proptests.rs`, `signal_proptests.rs`, `matrix_proptests.rs`). They run in `cargo test` with moderate case counts; for a longer local run set `PROPTEST_CASES`:
+
+```bash
+PROPTEST_CASES=20000 cargo test -p hespa-engine --test parser_proptests
+```
+
+When one fails, proptest prints the shrunk input (and may write a `proptest-regressions` file). Fix the bug, add that input as a plain `#[test]` next to the code, and delete the regressions file. Longer fuzzing runs use the `cargo-fuzz` targets in [`fuzz/`](fuzz/README.md), which are not part of the workspace.
+
+Key TUI screens have [`insta`](https://insta.rs) render snapshots (`crates/hespa-tui/src/ui/snapshot_tests.rs`, committed under `crates/hespa-tui/src/ui/snapshots/`): demo mode at a fixed size, wall-clock values masked and versions pinned. A visible TUI change fails them on purpose; review and accept the new screens with [`cargo-insta`](https://insta.rs/docs/cli/):
+
+```bash
+cargo install cargo-insta                  # once
+cargo insta test -p hespa-tui --review     # or: cargo test -p hespa-tui snapshot_tests && cargo insta review
+```
+
+Without `cargo-insta`, `INSTA_UPDATE=always cargo test -p hespa-tui snapshot_tests` rewrites the snapshots; check the diff before committing. Snapshots must not depend on the machine: no real paths, host names, clock values or versions (extend `redact` in `snapshot_tests.rs` if a new screen shows one).
+
 For TUI changes, also verify offline demo rendering interactively:
 
 ```bash

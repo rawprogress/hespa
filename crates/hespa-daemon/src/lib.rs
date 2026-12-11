@@ -54,6 +54,9 @@ pub mod worktree;
 #[cfg(test)]
 mod prompt_flow_tests;
 
+#[cfg(all(test, unix))]
+mod proptests;
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

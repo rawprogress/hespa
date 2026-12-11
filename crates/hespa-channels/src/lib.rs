@@ -24,6 +24,9 @@ mod voice_reply;
 #[cfg(test)]
 mod real_server;
 
+#[cfg(test)]
+mod proptests;
+
 use std::path::PathBuf;
 
 use hespa_proto::{

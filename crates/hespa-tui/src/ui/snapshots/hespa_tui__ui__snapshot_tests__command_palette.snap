@@ -1,0 +1,40 @@
+---
+source: crates/hespa-tui/src/ui/snapshot_tests.rs
+expression: "text(W, H, &state)"
+---
+  ◆ HESPA       ● macbook-p… │  ◆ architect  /  Main   claude   docker · net:off     quota 61%   ↑ v99.0.0   DEMO   ⌘K
+   + Bot   + Worktree        │──────────────────────────────────────────────────────────────────────────────────────────
+─────────────────────────────│
+  AGENTS  5                  │    │ ▸ ✓ Bash · cargo test --workspace                                                  │
+▎ ◆ architect       c╭  Menu  ────────────────────────────────────────────────────────────────────╮                    │
+   │ Main ◆          │ ▎ Filter         ▏                                                         │                    │
+   └ ⎇ sqlite-fts5-be│ ────────────────────────────────────────────────────────────────────────── │                    │
+   └ ws-auth-audit ⏸ │  WORKSPACE                             AUTOMATION                          │                    │
+  ⠋ ops              │ ▎ Needs You          Ctrl+R · /needs    Kanban Board               /kanban │                    │
+  ● research         │   Mission Control       Ctrl+X · /ps    Event Hooks                 /hooks │                    ┃
+  ● coder            │   Switch Bot / Thread Ctrl+T · /bots    Memory                     /memory │rrency.             ┃
+  ● local            │   Switch Model       Ctrl+L · /model    War-Rooms (experimental)     /room │                    ┃
+                     │   Reasoning Effort  Ctrl+G · /effort    Jobs & Heartbeats            /jobs │                    ┃
+                     │   Permission Mode  Shift+Tab · /mode    Remind Me…                 /remind │                    ┃
+                     │   Toggle Queue / St… /steer · /queue    Inbox & Proposals  Ctrl+P · /inbox │                    ┃
+                     │   New Bot              Ctrl+N · /new    Library                   /library │                    ┃
+                     │   Edit Bot                     /edit    MCP & Skill Catalog       /catalog │                    ┃
+                     │   New Thread        Ctrl+B · /thread    Routine Recipes           /recipes │                    ┃
+                     │   Parallel Worktree Thread /worktree    Knowledge Base          /knowledge │                    ┃
+                     │   Worktree Diff                /diff    AI Playbooks (experime… /playbooks │                    ┃
+                     │   Rewind Checkpoint          /rewind    Evolution (experimental)   /evolve │                    ┃
+                     │   Undo Restore          /rewind undo    Plan Epic DAG                /epic │                    ┃
+                     │   Background Tasks            /tasks    Epic Report           /epic report │                    ┃
+                     │   Full Tool Output           /output    Epic Plans             /epic plans │                    ┃
+                     │   Message Actions…          m · /msg    Board Ship Settings /epic settings │                    ┃
+                     │   Edit & Resend Last Message /resend    Audit Log                   /audit │                    ┃
+                     │   Fork Session                 /fork    Quota & Spend               /quota │                    ┃
+─────────────────────│   Search History    Ctrl+F · /search                                       │────── Tab to focus ╮
+  WORKSPACE          │                                        SYSTEM                              │                    │
+  Needs you 13  Runni│  NETWORK                                Config Problems     /config-issues │                    │
+  Chat          Kanba│  ↑/↓ select   Enter run   Esc close                                        │────────────────────╯
+  Playbooks     Memor╰────────────────────────────────────────────────────────────────────────────╯rl+G · Shift+Tab · Ct
+  Rooms         Jobs         │ ────────────────────────────────────────────────────────────────────────────────────────
+  Inbox 3       Hooks        │ ▎ ▏Type a message, / for commands, or @ for context…
+  Audit         Hosts        │
+  Evolution 1                │ / commands   Ctrl+K menu   Ctrl+P inbox   Tab focus

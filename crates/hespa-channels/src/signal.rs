@@ -1789,3 +1789,8 @@ impl ChatTransport for SignalTransport {
 #[cfg(test)]
 #[path = "signal_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "signal_proptests.rs"]
+mod proptests;

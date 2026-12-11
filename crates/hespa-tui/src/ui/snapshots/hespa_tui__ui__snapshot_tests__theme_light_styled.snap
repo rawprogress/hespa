@@ -1,0 +1,104 @@
+---
+source: crates/hespa-tui/src/ui/snapshot_tests.rs
+expression: "styled(100, 30, &demo(Theme::light()))"
+---
+  ◆ HESPA       ● macbook-p… │  ◆ architect  /  Main   claude   docker · net:off
+   + Bot   + Worktree        │──────────────────────────────────────────────────────────────────────
+─────────────────────────────│
+  AGENTS  5                  │    ▎ All workspace invariants hold under strict clippy and WAL      │
+▎ ◆ architect       claude 1 │    ▎ concurrency.                                                   │
+   │ Main ◆                  │                                                                     │
+   └ ⎇ sqlite-fts5-bench ✓ 1 │                                                                     │
+   └ ws-auth-audit ⏸ ⏵2      │    Subsystem       │ Status │ Notes                                 │
+  ⠋ ops              codex 2 │    ────────────────┼────────┼─────────────────────────────────      │
+  ● research             agy │    Claude Code CLI │ Ready  │ All built-in tools intact             │
+  ● coder                acp │    Harness-MCP     │ Ready  │ Loopback /mcp with Bearer tokens      │
+  ● local                acp │    SQLite Store    │ Ready  │ Exclusive lock + WAL + FTS5           ┃
+                             │                                                                     ┃
+                             │    ╭─  rust  ───────────────────  [copy] ─╮                         ┃
+                             │    │ // Open single-owner durable store                             ┃
+                             │    │ let store = Store::open(&data_dir)?;                           ┃
+                             │    │ let count = 24;                                                ┃
+                             │    ╰──────────────────────────────────────╯                         ┃
+                             │                                                                     ┃
+                             │    ┄ 1.8s · $0.0190 · 18in/142out · 28.4k cached                    ┃
+                             │                                                                     ┃
+─────────────────────────────│╭ Permission · Write ────────────────────────────────── Tab to focus ╮
+  WORKSPACE                  ││ Cargo.toml                                                         │
+  Needs you 13  Running 9    ││ [y] Allow once   [a] Always: auto-accept edits   [n] Reject        │
+▎ Chat          Kanban 8     │╰────────────────────────────────────────────────────────────────────╯
+  Playbooks     Memory       │  claude-opus-5-5  ·  effort: high  ·  manual  ·  queue
+  Rooms         Jobs         │ ────────────────────────────────────────────────────────────────────
+  Inbox 3       Hooks        │ ▎ ▏Type a message, / for commands, or @ for context…
+  Audit         Hosts        │
+  Evolution 1                │ / commands   Ctrl+K menu   Ctrl+P inbox   Tab focus
+
+--- styles ---
+aaaaaaaaabbbbbbbcddddddddddddeffgghhhhhhhhhgggggiiiiffddddddddfjjjjjjjjjjjjjjjjjjfffffffffffffffffff
+bbkkkkkkkbllllllllllllbbbbbbbeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+mmmmmmmmmmmmmmmmmmmmmmmmmmmmmeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+nnnnnnnndddbbbbbbbbbbbbbbbbbbeffffoopppppppppppppppppppppppppppppppppppppppppppppppppppppppppffffffe
+qqjjkkkkkkkkkrrrrrrrllllllrsreffffooppppppppppppfffffffffffffffffffffffffffffffffffffffffffffffffffe
+tttttuuuuvvwwwwwwwwwwwwwwwwwwefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe
+mmmmmxxdddddddddddddddddxxyybefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe
+mmmmmdddddddddddddxxdddbbbbbbeffffhhhhhhhhhhhhhhheeehhhhhheeehhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhffffffe
+bbxxdddbbbbbbbbbbbbbbdddddbsbeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeffffffe
+bbzzddddddddbbbbbbbbbbbbbdddbeffffgggggggggggggggeeeggggggeeeggggggggggggggggggggggggggggggggffffffe
+bbzzdddddbbbbbbbbbbbbbbbbdddbeffffgggggggggggggggeeeggggggeeeggggggggggggggggggggggggggggggggffffffe
+bbzzdddddbbbbbbbbbbbbbbbbdddbeffffgggggggggggggggeeeggggggeeeggggggggggggggggggggggggggggggggffffffi
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffi
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbeffffAAABBBBBBAAAAAAAAAAAAAAAAAAAAAkkkkkkkkAAfffffffffffffffffffffffffi
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbeffffAACCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCDDDDfffffffffffffffffffffffffi
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbeffffAAEEEAAAAAAAAAFFFFFAAAAAAAAAAAAAAAAAAADDfffffffffffffffffffffffffi
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbeffffAAEEEAAAAAAAAAGGADDDDDDDDDDDDDDDDDDDDDDDfffffffffffffffffffffffffi
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbeffffAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfffffffffffffffffffffffffi
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffi
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbeiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiffffffffffffffffffffi
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffi
+mmmmmmmmmmmmmmmmmmmmmmmmmmmmmeHIIIIIIIIIIIIIIIIIIIIHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHllllllllllllllH
+nnnnnnnnnnnbbbbbbbbbbbbbbbbbbeHqqqqqqqqqqqrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrH
+bbyyyyyyyyyyyybbyyyyyyyyybbbbeHrJJJlllllllllllrrrkkkllllllllllllllllllllllllllrrrKKKlllllllrrrrrrrrH
+ttuuuuwwwwwwwwbbyyyyyyyybbbbbeHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH
+bbdddddddddbbbbbddddddbbbbbbbefBBBBBBBBBBBBBBBBBeeeqqqqqqqqqqqqqqeeekkkkkkkkeeelllllllffffffffffffff
+bbdddddbbbbbbbbbddddbbbbbbbbbefggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggf
+bbyyyyyyybbbbbbbdddddbbbbbbbbefqrqlllllllllllllllllllllllllllllllllllllllllllllllllrrrrrrrrrrrrrrrrf
+bbdddddbbbbbbbbbdddddbbbbbbbbefrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrf
+bbyyyyyyyyyyybbbbbbbbbbbbbbbbebaddddddddddddaaaaaaddddddddaaaaaadddddddddaaaddddddbbbbbbbbbbbbbbbbbb
+--- legend ---
+a = fg #18181b bg #f8f8fa BOLD
+b = fg reset bg #f8f8fa
+c = fg #359157 bg #f8f8fa
+d = fg #71717a bg #f8f8fa
+e = fg #e4e4e7 bg #ffffff
+f = fg reset bg #ffffff
+g = fg #18181b bg #ffffff
+h = fg #18181b bg #ffffff BOLD
+i = fg #71717a bg #ffffff
+j = fg #b45309 bg #f1f1f4
+k = fg #18181b bg #f1f1f4 BOLD
+l = fg #71717a bg #f1f1f4
+m = fg #e4e4e7 bg #f8f8fa
+n = fg #71717a bg #f8f8fa BOLD
+o = fg #2563eb bg #ffffff
+p = fg #71717a bg #ffffff ITALIC
+q = fg #18181b bg #f1f1f4
+r = fg reset bg #f1f1f4
+s = fg #ffffff bg #2563eb BOLD
+t = fg #18181b bg #e4e4ea
+u = fg #18181b bg #e4e4ea BOLD
+v = fg #2563eb bg #e4e4ea
+w = fg reset bg #e4e4ea
+x = fg #2563eb bg #f8f8fa
+y = fg #2563eb bg #f8f8fa BOLD
+z = fg #15803d bg #f8f8fa
+A = fg #18181b bg #f4f4f6
+B = fg #2563eb bg #f1f1f4 BOLD
+C = fg #71717a bg #f4f4f6 ITALIC
+D = fg reset bg #f4f4f6
+E = fg #18181b bg #f4f4f6 BOLD
+F = fg #2563eb bg #f4f4f6
+G = fg #b45309 bg #f4f4f6
+H = fg #e4e4e7 bg #f1f1f4
+I = fg #ffffff bg #b45309 BOLD
+J = fg #15803d bg #f1f1f4 BOLD
+K = fg #dc2626 bg #f1f1f4 BOLD

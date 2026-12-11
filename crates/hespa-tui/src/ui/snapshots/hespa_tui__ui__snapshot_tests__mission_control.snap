@@ -1,0 +1,40 @@
+---
+source: crates/hespa-tui/src/ui/snapshot_tests.rs
+expression: "text(W, H, &state)"
+---
+  ◆ HESPA       ● macbook-p… │  ◆ Mission Control               ! 1 config  ctx 15%  quota 61%   ↑ v99.0.0   DEMO   ⌘K
+   + Bot   + Worktree        │──────────────────────────────────────────────────────────────────────────────────────────
+─────────────────────────────│
+  AGENTS  5                  │   MISSION CONTROL  ·  9 running                                          updated #s ago
+▎ ◆ architect       claude 1 │
+   │ Main ◆                  │   ACTIVE TURNS (2)
+   └ ⎇ sqlite-fts5-bench ✓ 1 │  ▎ ◆ architect · Main  claude · chat · Bash ×14 · ctx 15% · waiting for you          1m
+   └ ws-auth-audit ⏸ ⏵2      │    ⠋ ops · Main  codex · chat · Bash ×14 · ctx 42%                                   1m
+  ⠋ ops              codex 2 │
+  ● research             agy │   WAITING FOR RATE LIMIT RESET (1)
+  ● coder                acp │    ⏸ Audit WebSocket auth middleware  architect · kanban · five_hour usage li…waiting un
+  ● local                acp │
+                             │   GOALS (1)
+                             │    ◎ Audit WebSocket auth middleware  architect · 4/20 turns                         1h
+                             │
+                             │   JOBS RUNNING (1)
+                             │    ▶ repo-heartbeat  architect                                                      ##s
+                             │
+                             │   KANBAN IN PROGRESS (2)
+                             │    ▣ Verify Protocol v5 frame roundtrips  default · architect                        5m
+                             │    ▣ Audit WebSocket auth middleware  default · architect                            9m
+                             │
+                             │   AWAITING CI (1)
+                             │    ⇡ Add retry backoff to webhook sender  architect · https://github.com/exam…       3m
+                             │
+                             │   BACKGROUND TASKS (1)
+                             │    ⧗ cargo test --workspace  background · architect · Main                          ##s
+─────────────────────────────│
+  WORKSPACE                  │
+  Needs you 13▎ Running 9    │
+  Chat          Kanban 8     │
+  Playbooks     Memory       │
+  Rooms         Jobs         │
+  Inbox 3       Hooks        │
+  Audit         Hosts        │   x interrupt   Enter open session   R refresh   Esc close
+  Evolution 1                │ / commands   Ctrl+K menu   Ctrl+P inbox   Tab focus

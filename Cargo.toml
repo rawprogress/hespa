@@ -11,6 +11,8 @@ members = [
     "crates/hespa-tui",
     "crates/hespa-cli",
 ]
+# cargo-fuzz targets (nightly, run by hand); never part of the normal build or CI.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.5.4"
@@ -95,6 +97,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4", "serde"] }
 webpki-roots = "1"
+
+# Test-only: property tests (Q10) and TUI render snapshots (Q11). Never in a release build.
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+insta = { version = "1.49", default-features = false }
 
 # Local and container release builds: only drop the symbol tables (panic messages and
 # locations are kept), so `cargo build --release` stays as fast as before.
