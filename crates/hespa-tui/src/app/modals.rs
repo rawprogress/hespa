@@ -481,11 +481,12 @@ pub enum MemoryModalMode {
 pub enum KnowledgeModalMode {
     Browse,
     Filter,
+    /// `n` (new, `original: None`) or `e` (edit `original`).
     Edit {
         name: String,
         content: String,
         field: usize,
-        is_new: bool,
+        original: Option<String>,
     },
 }
 

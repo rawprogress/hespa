@@ -20,3 +20,37 @@ export function upsertKnowledgeDoc(docs: KnowledgeDoc[], doc: KnowledgeDoc): Kno
   next[idx] = doc;
   return next;
 }
+
+/** File slug the daemon stores a shared doc under (mirrors `hespa_proto::knowledge_doc_slug`):
+ *  `Deploy Playbook.md` → `deploy-playbook`; `null` for names the daemon rejects. */
+export function knowledgeDocSlug(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\0/\\]/.test(trimmed) || trimmed.includes("..")) return null;
+  const stem = trimmed.toLowerCase().endsWith(".md") ? trimmed.slice(0, -3) : trimmed;
+  let slug = "";
+  let prevDash = false;
+  for (const ch of stem) {
+    if (/^[A-Za-z0-9_]$/.test(ch)) {
+      slug += ch.toLowerCase();
+      prevDash = false;
+    } else if ((ch === "-" || /^\s$/.test(ch) || ch === ".") && !prevDash && slug !== "") {
+      slug += "-";
+      prevDash = true;
+    } else if (!(ch === "-" || ch === "_" || /^\s$/.test(ch) || ch === ".")) {
+      return null;
+    }
+  }
+  slug = slug.replace(/-+$/, "");
+  return slug === "" ? null : slug;
+}
+
+/** A save or delete that waits for the daemon's `knowledge_list` to confirm it. */
+export type PendingKnowledgeOp =
+  | { kind: "save"; slug: string; content: string }
+  | { kind: "delete"; slug: string };
+
+/** Whether `docs` (a fresh `knowledge_list`) shows the pending operation done. */
+export function knowledgeOpDone(op: PendingKnowledgeOp, docs: KnowledgeDoc[]): boolean {
+  const doc = docs.find((d) => !isVaultDoc(d) && knowledgeDocSlug(d.name) === op.slug);
+  return op.kind === "save" ? doc?.content === op.content : !doc;
+}

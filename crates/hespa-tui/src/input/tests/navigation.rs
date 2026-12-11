@@ -520,8 +520,70 @@ async fn global_shortcuts_in_full_canvas_narrow_bot_switcher_unsubscribe_rooms_d
     .await;
     assert!(matches!(
         rx.try_recv(),
-        Ok(ClientFrame::SaveKnowledge { ref name, ref content })
+        Ok(ClientFrame::SaveKnowledge { ref name, ref content, overwrite: false })
             if name == "runbook.md" && content.contains("Deploy steps")
+    ));
+
+    // 5. A new note over an existing doc asks first; the second save replaces it.
+    state.knowledge_docs = vec![hespa_proto::KnowledgeDoc {
+        name: "runbook".to_owned(),
+        content: "old".to_owned(),
+        updated_at: chrono::Utc::now(),
+        source: hespa_proto::KnowledgeSource::Shared,
+        truncated: false,
+    }];
+    state.modal = Modal::Knowledge {
+        query: String::new(),
+        selected: 0,
+        scroll: 0,
+        mode: crate::app::KnowledgeModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("Runbook", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(rx.try_recv().is_err());
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("already exists"))
+    );
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SaveKnowledge {
+            overwrite: true,
+            ..
+        })
+    ));
+
+    // 6. `d` twice deletes the selected doc.
+    for _ in 0..2 {
+        handle_key(
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+    }
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::DeleteKnowledge { ref name }) if name == "runbook"
     ));
 }
 

@@ -416,6 +416,9 @@ pub struct AppState {
     pub hub: Option<hespa_proto::HubOverview>,
     /// Peer token id armed by a first `d` press in `Modal::Hub`.
     pub hub_revoke_armed: Option<String>,
+    /// Knowledge doc (slug) armed by a first save over an existing doc, or a first `d`
+    /// press in `Modal::Knowledge`; the second press goes through.
+    pub knowledge_armed: Option<String>,
 
     // Channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email): live status view
     pub channel_statuses: Vec<hespa_proto::ChannelStatus>,
@@ -697,6 +700,7 @@ impl AppState {
             channel_statuses_loaded: false,
             hub: None,
             hub_revoke_armed: None,
+            knowledge_armed: None,
             composer: String::new(),
             composer_cursor: 0,
             composer_scroll: 0,

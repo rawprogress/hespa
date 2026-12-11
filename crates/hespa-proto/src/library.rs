@@ -68,6 +68,71 @@ impl KnowledgeSource {
 /// Name prefix of documents in the external vault (`vault:Projects/Plan.md`).
 pub const KNOWLEDGE_VAULT_PREFIX: &str = "vault:";
 
+/// Validates and sanitizes a knowledge document name into a safe single-component slug.
+/// Rejects path traversal attempts (`/`, `\`, `..`, null bytes) and empty names.
+pub fn knowledge_doc_slug(raw_name: &str) -> Result<String, String> {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return Err("knowledge document name cannot be empty".to_owned());
+    }
+    if trimmed.contains('\0')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return Err(format!(
+            "invalid knowledge document name `{trimmed}`: path separators and `..` are forbidden"
+        ));
+    }
+
+    // `get` instead of slicing: the last three bytes may split a multi-byte character.
+    let without_ext = match trimmed.len().checked_sub(3).and_then(|cut| {
+        trimmed
+            .get(cut..)
+            .filter(|ext| ext.eq_ignore_ascii_case(".md"))
+            .map(|_| &trimmed[..cut])
+    }) {
+        Some(stem) => stem,
+        None => trimmed,
+    };
+
+    let mut slug = String::with_capacity(without_ext.len());
+    let mut prev_dash = false;
+    for ch in without_ext.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if (ch == '-' || ch.is_whitespace() || ch == '.') && !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        } else if !ch.is_ascii_alphanumeric()
+            && ch != '-'
+            && ch != '_'
+            && !ch.is_whitespace()
+            && ch != '.'
+        {
+            return Err(format!(
+                "invalid character `{ch}` in knowledge document name `{trimmed}`"
+            ));
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+
+    if slug.is_empty() || slug == "." || slug == ".." {
+        return Err(format!("invalid knowledge document name `{trimmed}`"));
+    }
+
+    // Verify filename is a single normal path component.
+    let candidate = std::path::PathBuf::from(format!("{slug}.md"));
+    let mut comps = candidate.components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(slug),
+        _ => Err(format!("invalid knowledge document name `{trimmed}`")),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "ts",

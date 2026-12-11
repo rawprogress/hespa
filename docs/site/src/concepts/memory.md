@@ -152,6 +152,18 @@ applied directly by default or held for approval in the Inbox
 Markdown files in `shared/KNOWLEDGE/` are searchable by every bot through
 `knowledge_search` and listed with `hespa knowledge list` and the Knowledge view.
 
+```bash
+hespa knowledge save runbook ./runbook.md              # creates `runbook`
+hespa knowledge save runbook ./runbook.md --overwrite  # replaces it
+hespa knowledge delete runbook
+```
+
+Saving never replaces another doc silently: the CLI needs `--overwrite`, the TUI asks you
+to save a second time, and the Web PWA asks for confirmation. Saving the doc you opened
+replaces it directly. Delete a doc with `d` (twice) in the TUI knowledge view or the
+trash button in the Web editor; vault notes are never deleted. The Web PWA confirms a save
+or delete only after the daemon reports it done.
+
 ### Knowledge vault
 
 Point Hespa at an existing folder of Markdown notes, for example an Obsidian vault:

@@ -16,7 +16,7 @@ pub(super) fn draw_knowledge_modal(
         name,
         content,
         field,
-        is_new,
+        original,
     } = mode
     {
         state.last_knowledge_preview_area.set(Rect::default());
@@ -24,7 +24,7 @@ pub(super) fn draw_knowledge_modal(
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(6), Constraint::Length(1)])
             .split(inner);
-        let heading = if *is_new {
+        let heading = if original.is_none() {
             "  New Knowledge Note (shared/KNOWLEDGE/)"
         } else {
             "  Edit Knowledge Note"
@@ -273,7 +273,7 @@ pub(super) fn draw_knowledge_modal(
     let hint = if matches!(mode, KnowledgeModalMode::Filter) {
         "Type to filter   Enter search   ↑/↓ select   Esc back"
     } else {
-        "↑/↓ select   PgUp/PgDn scroll   n new   e edit   / search   Esc close"
+        "↑/↓ select   PgUp/PgDn scroll   n new   e edit   d delete   / search   Esc close"
     };
     frame.render_widget(Paragraph::new(modal_hint(hint, t)), layout[2]);
 }

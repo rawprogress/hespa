@@ -99,7 +99,12 @@ import type {
   WorktreeDiffFile,
   UpdateBotSpec,
 } from "./types";
-import { upsertKnowledgeDoc } from "./knowledge";
+import {
+  knowledgeDocSlug,
+  knowledgeOpDone,
+  type PendingKnowledgeOp,
+  upsertKnowledgeDoc,
+} from "./knowledge";
 import { checkpointForMessage } from "./messageActions";
 import { collectTimelineImages } from "./timelineImages";
 import {
@@ -561,6 +566,10 @@ export interface HespaStore extends SelfUpdateState {
   knowledgeDocs: KnowledgeDoc[];
   knowledgeHits: KnowledgeHit[] | null;
   clearKnowledgeHits: () => void;
+  /** Saves a shared doc; `overwrite` replaces an existing one. Toasts once the daemon confirms. */
+  saveKnowledge: (name: string, content: string, overwrite: boolean) => void;
+  /** Deletes a shared doc. Toasts once the daemon confirms. */
+  deleteKnowledge: (name: string) => void;
   playbooks: PlaybookSummary[];
   playbookCapabilities: PlaybookCapabilities | null;
   activePlaybook: string | null;
@@ -876,6 +885,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [remindDraft, setRemindDraft] = useState<RemindDraft | null>(null);
   const [sendToChannelDraft, setSendToChannelDraft] = useState<string | null>(null);
   const pendingJobSubmitsRef = useRef<PendingJobSubmit[]>([]);
+  const pendingKnowledgeRef = useRef<PendingKnowledgeOp | null>(null);
   const [worktreeResult, setWorktreeResult] = useState<WorktreeModalState | null>(null);
   const [diffReview, setDiffReview] = useState<DiffReviewState | null>(null);
   const [rewindOpen, setRewindOpen] = useState(false);
@@ -3967,10 +3977,17 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           setBotLibraryMap((prev) => ({ ...prev, [bid]: msg.item_ids || [] }));
           break;
         }
-        case "knowledge_list":
-          setKnowledgeDocs(msg.docs || []);
+        case "knowledge_list": {
+          const docs = msg.docs || [];
+          setKnowledgeDocs(docs);
           markLoaded("knowledge");
+          const op = pendingKnowledgeRef.current;
+          if (op && knowledgeOpDone(op, docs)) {
+            pendingKnowledgeRef.current = null;
+            showToast(op.kind === "save" ? `Saved ${op.slug}` : `Deleted ${op.slug}`, true);
+          }
           break;
+        }
         case "knowledge_document": {
           const doc = msg.doc as KnowledgeDoc | undefined;
           if (doc) setKnowledgeDocs((prev) => upsertKnowledgeDoc(prev, doc));
@@ -4459,6 +4476,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           setSearchLoading(false);
           onCockpitError();
           setEpicReportLoading(false);
+          // A knowledge save or delete that failed: no success toast later.
+          pendingKnowledgeRef.current = null;
           // A pending create/update job form shows the error inline instead of a toast.
           const jobWaiter = pendingJobSubmitsRef.current[0];
           if (jobWaiter) {
@@ -4720,6 +4739,27 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     setMemoryHistory(null);
   }, []);
   const clearKnowledgeHits = useCallback(() => setKnowledgeHits(null), []);
+  const saveKnowledge = useCallback(
+    (name: string, content: string, overwrite: boolean) => {
+      const slug = knowledgeDocSlug(name);
+      if (!slug) {
+        showToast(`"${name.trim()}" is not a valid document name`, false);
+        return;
+      }
+      pendingKnowledgeRef.current = { kind: "save", slug, content };
+      sendFrame({ type: "save_knowledge", name: name.trim(), content, overwrite });
+    },
+    [sendFrame, showToast]
+  );
+  const deleteKnowledge = useCallback(
+    (name: string) => {
+      const slug = knowledgeDocSlug(name);
+      if (!slug) return;
+      pendingKnowledgeRef.current = { kind: "delete", slug };
+      sendFrame({ type: "delete_knowledge", name: slug });
+    },
+    [sendFrame]
+  );
   const clearPlaybookDoc = useCallback(() => setPlaybookDoc(null), []);
   const clearPlaybookSearch = useCallback(() => setPlaybookSearchHits(null), []);
   const dismissPlaybookProgress = useCallback(() => setPlaybookProgress(null), []);
@@ -4895,6 +4935,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       knowledgeDocs,
       knowledgeHits,
       clearKnowledgeHits,
+      saveKnowledge,
+      deleteKnowledge,
       playbooks,
       playbookCapabilities,
       activePlaybook,
@@ -5126,6 +5168,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       knowledgeDocs,
       knowledgeHits,
       clearKnowledgeHits,
+      saveKnowledge,
+      deleteKnowledge,
       playbooks,
       playbookCapabilities,
       activePlaybook,

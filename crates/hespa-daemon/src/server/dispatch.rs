@@ -377,8 +377,17 @@ pub(super) async fn dispatch_frame(
             .read_knowledge(&name)
             .map(|doc| Some(ServerFrame::KnowledgeDocument { doc }))
             .map_err(|e| e.to_string()),
-        ClientFrame::SaveKnowledge { name, content } => manager
-            .save_knowledge(&name, &content)
+        ClientFrame::SaveKnowledge {
+            name,
+            content,
+            overwrite,
+        } => manager
+            .save_knowledge(&name, &content, overwrite)
+            .and_then(|_| manager.list_knowledge())
+            .map(|docs| Some(ServerFrame::KnowledgeList { docs }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::DeleteKnowledge { name } => manager
+            .delete_knowledge(&name)
             .and_then(|_| manager.list_knowledge())
             .map(|docs| Some(ServerFrame::KnowledgeList { docs }))
             .map_err(|e| e.to_string()),

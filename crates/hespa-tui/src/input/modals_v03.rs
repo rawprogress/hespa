@@ -2628,6 +2628,9 @@ async fn handle_knowledge_modal_key_inner(
                 .get(clamped)
                 .map(|d| (d.name.clone(), d.content.clone()));
             let read_only = docs.get(clamped).is_some_and(|d| !d.source.is_shared());
+            if !matches!(key.code, KeyCode::Char('d') | KeyCode::Delete) {
+                state.knowledge_armed = None;
+            }
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
                     state.modal = Modal::Knowledge {
@@ -2683,7 +2686,7 @@ async fn handle_knowledge_modal_key_inner(
                             name: String::new(),
                             content: String::new(),
                             field: 0,
-                            is_new: true,
+                            original: None,
                         },
                     };
                 }
@@ -2698,12 +2701,22 @@ async fn handle_knowledge_modal_key_inner(
                             selected: clamped,
                             scroll,
                             mode: KnowledgeModalMode::Edit {
+                                original: Some(doc_name.clone()),
                                 name: doc_name,
                                 content: doc_content,
                                 field: 1,
-                                is_new: false,
                             },
                         };
+                    }
+                }
+                KeyCode::Char('d') | KeyCode::Delete if read_only => {
+                    state.status_banner = Some(
+                        "Vault notes are read-only (delete them in your notes app)".to_owned(),
+                    );
+                }
+                KeyCode::Char('d') | KeyCode::Delete => {
+                    if let Some((doc_name, _)) = selected_doc {
+                        delete_knowledge_doc(doc_name, state, client_tx).await;
                     }
                 }
                 KeyCode::Char('r') => {
@@ -2768,7 +2781,7 @@ async fn handle_knowledge_modal_key_inner(
             mut name,
             mut content,
             mut field,
-            is_new,
+            original,
         } => {
             let mut should_save = false;
             match key.code {
@@ -2806,6 +2819,10 @@ async fn handle_knowledge_modal_key_inner(
                 _ => {}
             }
 
+            if !should_save {
+                // Editing after a "save again to replace" warning asks again.
+                state.knowledge_armed = None;
+            }
             if should_save {
                 let raw_name = name.trim();
                 if raw_name.is_empty() {
@@ -2818,7 +2835,7 @@ async fn handle_knowledge_modal_key_inner(
                             name,
                             content,
                             field,
-                            is_new,
+                            original,
                         },
                     };
                     return;
@@ -2828,12 +2845,32 @@ async fn handle_knowledge_modal_key_inner(
                 } else {
                     format!("{raw_name}.md")
                 };
+                let overwrite = match knowledge_save_check(state, &final_name, original.as_deref())
+                {
+                    Ok(overwrite) => overwrite,
+                    Err(banner) => {
+                        state.status_banner = Some(banner);
+                        state.modal = Modal::Knowledge {
+                            query,
+                            selected,
+                            scroll,
+                            mode: KnowledgeModalMode::Edit {
+                                name,
+                                content,
+                                field,
+                                original,
+                            },
+                        };
+                        return;
+                    }
+                };
                 if state.demo_mode {
                     let now = chrono::Utc::now();
+                    let slug = hespa_proto::knowledge_doc_slug(&final_name).ok();
                     if let Some(existing) = state
                         .knowledge_docs
                         .iter_mut()
-                        .find(|d| d.name == final_name)
+                        .find(|d| hespa_proto::knowledge_doc_slug(&d.name).ok() == slug)
                     {
                         existing.content = content;
                         existing.updated_at = now;
@@ -2852,6 +2889,7 @@ async fn handle_knowledge_modal_key_inner(
                         .send(ClientFrame::SaveKnowledge {
                             name: final_name.clone(),
                             content,
+                            overwrite,
                         })
                         .await;
                     state.status_banner = Some(format!("Saving `{final_name}`…"));
@@ -2871,11 +2909,56 @@ async fn handle_knowledge_modal_key_inner(
                         name,
                         content,
                         field,
-                        is_new,
+                        original,
                     },
                 };
             }
         }
+    }
+}
+
+/// Whether saving `name` replaces an existing shared doc (`Ok(true)`), creates one
+/// (`Ok(false)`), or must be confirmed first (`Err` with the banner): saving over another
+/// doc than the one being edited needs a second Ctrl+S / Enter.
+pub(super) fn knowledge_save_check(
+    state: &mut AppState,
+    name: &str,
+    original: Option<&str>,
+) -> Result<bool, String> {
+    let slug = hespa_proto::knowledge_doc_slug(name)?;
+    let exists = state.knowledge_docs.iter().any(|d| {
+        d.source.is_shared()
+            && hespa_proto::knowledge_doc_slug(&d.name).ok().as_deref() == Some(&slug)
+    });
+    let same_doc =
+        original.and_then(|o| hespa_proto::knowledge_doc_slug(o).ok()) == Some(slug.clone());
+    if exists && !same_doc && state.knowledge_armed.as_deref() != Some(slug.as_str()) {
+        let banner = format!("`{slug}` already exists: save again to replace it");
+        state.knowledge_armed = Some(slug);
+        return Err(banner);
+    }
+    state.knowledge_armed = None;
+    Ok(exists)
+}
+
+/// `d` in the knowledge list: the first press arms, the second deletes.
+async fn delete_knowledge_doc(
+    name: String,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    if state.knowledge_armed.as_deref() != Some(name.as_str()) {
+        state.status_banner = Some(format!("Press d again to delete `{name}`"));
+        state.knowledge_armed = Some(name);
+        return;
+    }
+    state.knowledge_armed = None;
+    if state.demo_mode {
+        state.knowledge_docs.retain(|d| d.name != name);
+        state.status_banner = Some(format!("Deleted `{name}`"));
+    } else if let Some(tx) = client_tx {
+        state.status_banner = Some(format!("Deleting `{name}`…"));
+        let _ = tx.send(ClientFrame::DeleteKnowledge { name }).await;
     }
 }
 

@@ -8,8 +8,17 @@ pub enum KnowledgeAction {
     Search { query: String },
     /// Print one document (`name` or `vault:Folder/Note.md`).
     Show { name: String },
-    /// Save a shared/KNOWLEDGE doc from a file (vault notes are never written).
-    Save { name: String, file: PathBuf },
+    /// Save a shared/KNOWLEDGE doc from a file (vault notes are never written). An
+    /// existing doc is only replaced with `--overwrite`.
+    Save {
+        name: String,
+        file: PathBuf,
+        /// Replace a doc that already has this name.
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Delete a shared/KNOWLEDGE doc (vault notes are never deleted).
+    Delete { name: String },
 }
 
 pub async fn run_knowledge_command(url: &str, action: KnowledgeAction) -> Result<()> {
@@ -66,7 +75,11 @@ pub async fn run_knowledge_command(url: &str, action: KnowledgeAction) -> Result
                 other => bail!("unexpected reply: {other:?}"),
             }
         }
-        KnowledgeAction::Save { name, file } => {
+        KnowledgeAction::Save {
+            name,
+            file,
+            overwrite,
+        } => {
             if name.starts_with(hespa_proto::KNOWLEDGE_VAULT_PREFIX) {
                 bail!("vault notes are read-only; save shared knowledge under a plain name");
             }
@@ -76,12 +89,30 @@ pub async fn run_knowledge_command(url: &str, action: KnowledgeAction) -> Result
                 &ClientFrame::SaveKnowledge {
                     name: name.clone(),
                     content,
+                    overwrite,
                 },
             )
             .await?;
             match recv_frame(&mut ws).await? {
                 ServerFrame::KnowledgeList { docs } => {
                     println!("Saved `{name}` ({} total knowledge docs).", docs.len());
+                }
+                ServerFrame::Error { message, .. } if message.contains("already exists") => {
+                    bail!("knowledge doc `{name}` already exists; pass --overwrite to replace it")
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        KnowledgeAction::Delete { name } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::DeleteKnowledge { name: name.clone() },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::KnowledgeList { docs } => {
+                    println!("Deleted `{name}` ({} knowledge docs left).", docs.len());
                 }
                 ServerFrame::Error { message, .. } => bail!("{message}"),
                 other => bail!("unexpected reply: {other:?}"),

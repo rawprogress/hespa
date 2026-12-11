@@ -99,9 +99,21 @@ impl SessionManager {
             .map_err(ManagerError::Knowledge)
     }
 
-    pub fn save_knowledge(&self, name: &str, content: &str) -> Result<KnowledgeDoc, ManagerError> {
-        crate::knowledge::save_doc(self.store.data_dir(), name, content)
+    /// Creates a shared knowledge document; an existing one is only replaced with
+    /// `overwrite`.
+    pub fn save_knowledge(
+        &self,
+        name: &str,
+        content: &str,
+        overwrite: bool,
+    ) -> Result<KnowledgeDoc, ManagerError> {
+        crate::knowledge::save_doc(self.store.data_dir(), name, content, overwrite)
             .map_err(ManagerError::Knowledge)
+    }
+
+    /// Deletes a shared knowledge document (never a vault note).
+    pub fn delete_knowledge(&self, name: &str) -> Result<String, ManagerError> {
+        crate::knowledge::delete_doc(self.store.data_dir(), name).map_err(ManagerError::Knowledge)
     }
 
     // =========================================================================

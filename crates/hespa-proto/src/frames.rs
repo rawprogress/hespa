@@ -249,9 +249,18 @@ pub enum ClientFrame {
     SearchKnowledge {
         query: String,
     },
+    /// Creates a shared document (replies with `knowledge_list`). An existing document
+    /// is only replaced with `overwrite`; without it the save fails.
     SaveKnowledge {
         name: String,
         content: String,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    /// Deletes a shared document (replies with `knowledge_list`); vault notes are never
+    /// deleted.
+    DeleteKnowledge {
+        name: String,
     },
     /// Full text of one document (shared or `vault:<path>`), answered with `KnowledgeDocument`.
     ReadKnowledge {
