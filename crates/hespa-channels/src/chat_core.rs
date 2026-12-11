@@ -2394,7 +2394,7 @@ impl<T: ChatTransport> CoreState<T> {
             .map(str::trim)
             .filter(|r| !r.is_empty())
             .is_some_and(|r| {
-                self.sent_refs.iter().any(|s| s == r) || self.prompt_refs.get(r).is_some()
+                self.sent_refs.iter().any(|s| s == r) || self.prompt_refs.contains_key(r)
             });
         let addressed =
             msg.addressed || replied_to_bridge || addresses_hespa_bot(&msg.text, &self.bots);
