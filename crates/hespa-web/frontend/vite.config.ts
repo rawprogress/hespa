@@ -78,6 +78,7 @@ export default defineConfig({
       },
       "/upload": "http://127.0.0.1:7420",
       "/deliverables": "http://127.0.0.1:7420",
+      "/attachments": "http://127.0.0.1:7420",
       "/hooks": "http://127.0.0.1:7420",
       "/manifest.webmanifest": "http://127.0.0.1:7420",
     },

@@ -101,11 +101,11 @@ import type {
 } from "./types";
 import { upsertKnowledgeDoc } from "./knowledge";
 import { checkpointForMessage } from "./messageActions";
+import { collectTimelineImages } from "./timelineImages";
 import {
   EMPTY_TASKS_STATE,
   affectsTaskState,
   foldTaskState,
-  latestToolImage,
   reduceTaskState,
   type SessionTasksState,
 } from "./tasks";
@@ -2611,14 +2611,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         if (cmd === "/audit") { setActiveView("audit"); return true; }
         if (cmd === "/quota") { setActiveView("quota"); return true; }
         if (cmd === "/image") {
-          const latest = latestToolImage(timelineItemsRef.current);
+          const images = collectTimelineImages(timelineItemsRef.current, activeSessionRef.current);
+          const latest = images[images.length - 1];
           if (latest) {
-            setLightbox({
-              src: `/deliverables/${encodeURIComponent(latest.file.id)}`,
-              filename: latest.file.filename,
-            });
+            setLightbox(latest);
           } else {
-            showToast("No tool images in this thread", false);
+            showToast("No images in this thread", false);
           }
           return true;
         }
