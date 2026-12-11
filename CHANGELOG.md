@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-11
+
+### Upgrade notes
+- No database migration (schema stays at v30).
+- Kanban: a card without a goal whose turn ends without finishing now moves to *blocked* instead of staying in *running*. Move it to *todo* or *ready* to continue in the same worktree.
+- In group chats that require a mention, a plain answer to an open prompt is only accepted from the person who last addressed the bot; others reply to the prompt, mention the bot or use the buttons.
+
 ### Added
 - **Web PWA tooltips and swipe-to-close sheets.** Icon buttons and controls in the top bar, panels, navigation, message actions and composer show a styled tooltip (with the keyboard shortcut where there is one) after a short hover or on keyboard focus, instead of the browser's native one. It scales in from its control; moving on to a neighbouring control swaps it instantly. Never on touch. On phones, bottom-sheet dialogs can be dragged down and side sheets (Inbox, task details) swiped back toward their edge to dismiss them; a quick flick is enough, otherwise they spring back.
 
