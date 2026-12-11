@@ -15,14 +15,14 @@ export const SheetContent = React.forwardRef<
   }
 >(({ side = "right", className, children, hideClose, ...props }, ref) => (
   <DialogPrimitive.Portal>
-    <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px]" />
+    <DialogPrimitive.Overlay className="hespa-overlay fixed inset-0 z-50 bg-[var(--overlay)]" />
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed top-0 bottom-0 z-50 flex flex-col bg-card text-card-foreground shadow-2xl border-border outline-none pb-[env(safe-area-inset-bottom)]",
+        "fixed top-0 bottom-0 z-50 flex flex-col overscroll-contain bg-popover text-popover-foreground shadow-lg border-border outline-none pb-[env(safe-area-inset-bottom)]",
         side === "right"
-          ? "right-0 w-[min(460px,94vw)] border-l pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)]"
-          : "left-0 w-[min(300px,86vw)] border-r pl-[env(safe-area-inset-left)]",
+          ? "hespa-sheet-right right-0 w-[min(460px,94vw)] border-l pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)]"
+          : "hespa-sheet-left left-0 w-[min(300px,86vw)] border-r pl-[env(safe-area-inset-left)]",
         className
       )}
       {...props}
@@ -30,7 +30,7 @@ export const SheetContent = React.forwardRef<
       {children}
       {!hideClose && (
         <DialogPrimitive.Close
-          className="absolute right-[calc(0.75rem+env(safe-area-inset-right))] top-[calc(0.75rem+env(safe-area-inset-top))] rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+          className="hespa-press absolute right-[calc(0.75rem+env(safe-area-inset-right))] top-[calc(0.75rem+env(safe-area-inset-top))] inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
           aria-label="Close"
         >
           <X className="h-4 w-4" />

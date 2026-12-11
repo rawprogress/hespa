@@ -41,7 +41,7 @@ export function useNowTicker(active: boolean): number {
 /** Text color for a task status label: destructive for failures, muted amber for `lost`. */
 export function statusTextClass(tone: TaskStatusTone | "unknown"): string {
   if (tone === "error") return "text-destructive";
-  if (tone === "warning") return "text-amber-600 dark:text-amber-400";
+  if (tone === "warning") return "text-warning";
   return "text-muted-foreground";
 }
 
@@ -53,11 +53,11 @@ export function TaskStatusIcon({
   className?: string;
 }) {
   const base = cn("h-3.5 w-3.5 shrink-0", className);
-  if (tone === "running") return <Loader2 className={cn(base, "animate-spin text-sky-400")} />;
-  if (tone === "success") return <Check className={cn(base, "text-emerald-500")} />;
+  if (tone === "running") return <Loader2 className={cn(base, "animate-spin text-signal")} />;
+  if (tone === "success") return <Check className={cn(base, "text-success")} />;
   if (tone === "error") return <X className={cn(base, "text-destructive")} />;
   if (tone === "warning") {
-    return <AlertTriangle className={cn(base, "text-amber-600 dark:text-amber-400")} />;
+    return <AlertTriangle className={cn(base, "text-warning")} />;
   }
   if (tone === "unknown") return <CircleDashed className={cn(base, "text-muted-foreground")} />;
   return <Ban className={cn(base, "text-muted-foreground")} />;
@@ -85,7 +85,7 @@ function RunningTaskRow({ task, now }: { task: LiveTask; now: number }) {
           <span className="truncate text-xs font-medium text-foreground">
             {taskTitle(task.task_type, task.subagent_type)}
           </span>
-          <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
             {task.confirmed ? formatTaskDuration(elapsed) : "status unknown"}
           </span>
         </div>
@@ -95,7 +95,7 @@ function RunningTaskRow({ task, now }: { task: LiveTask; now: number }) {
           </div>
         )}
         {(task.activity || meta.length > 0) && (
-          <div className="truncate font-mono text-[11px] text-muted-foreground/80">
+          <div className="truncate font-mono text-2xs text-muted-foreground/80">
             {[task.activity, ...meta].filter(Boolean).join(" · ")}
           </div>
         )}
@@ -125,7 +125,7 @@ function FinishedTaskRow({ task }: { task: FinishedTask }) {
           </span>
           <span
             className={cn(
-              "shrink-0 font-mono text-[11px] tabular-nums",
+              "shrink-0 font-mono text-2xs tabular-nums",
               statusTextClass(tone)
             )}
           >
@@ -140,7 +140,7 @@ function FinishedTaskRow({ task }: { task: FinishedTask }) {
         {task.summary && (
           <div
             className={cn(
-              "line-clamp-2 text-[11.5px] break-words",
+              "line-clamp-2 text-2xs break-words",
               tone === "error" ? "text-destructive" : "text-muted-foreground/80"
             )}
           >
@@ -177,9 +177,9 @@ export function BackgroundTaskList({
     <div className={cn("divide-y divide-border", className)}>
       {(tasks.running.length > 0 || showLegacy) && (
         <section aria-label="Running tasks">
-          <div className="flex items-center justify-between px-3 pt-2 pb-1 text-[11px] font-medium text-muted-foreground">
+          <div className="flex items-center justify-between px-3 pt-2 pb-1 text-2xs font-medium text-muted-foreground">
             <span>Running</span>
-            <span className="font-mono tabular-nums">{counts.total}</span>
+            <span className="tabular-nums">{counts.total}</span>
           </div>
           {showLegacy ? (
             <div className="px-3 pb-2 text-xs text-muted-foreground">
@@ -198,7 +198,7 @@ export function BackgroundTaskList({
       )}
       {tasks.finished.length > 0 && (
         <section aria-label="Recently finished tasks">
-          <div className="px-3 pt-2 pb-1 text-[11px] font-medium text-muted-foreground">
+          <div className="px-3 pt-2 pb-1 text-2xs font-medium text-muted-foreground">
             Recently finished
           </div>
           <ul>
@@ -226,9 +226,9 @@ export function BackgroundTasksChip() {
           type="button"
           aria-label={`Background tasks: ${label} running`}
           title="Running subagents & background tasks"
-          className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 font-mono text-[11px] text-muted-foreground transition-colors hover:border-ring/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer data-[state=open]:bg-accent data-[state=open]:text-foreground sm:h-7"
+          className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 font-mono text-2xs text-muted-foreground transition-colors hover:border-ring/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer data-[state=open]:bg-accent data-[state=open]:text-foreground sm:h-7"
         >
-          <Loader2 className="h-3 w-3 animate-spin text-sky-400" aria-hidden />
+          <Loader2 className="h-3 w-3 animate-spin text-signal" aria-hidden />
           <span className="tabular-nums sm:hidden">{counts.total}</span>
           <span className="hidden tabular-nums sm:inline">{label}</span>
         </button>

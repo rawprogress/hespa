@@ -162,7 +162,7 @@ function CandidateCard({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[13px] font-semibold text-foreground">{candidate.title}</span>
+            <span className="text-sm font-semibold text-foreground">{candidate.title}</span>
             <Badge variant={artifactBadgeVariant(candidate.artifact_kind)}>
               {candidate.artifact_kind}
             </Badge>
@@ -172,7 +172,7 @@ function CandidateCard({
               {pareto.label}
             </Badge>
             {botName && (
-              <Badge variant="outline" className="text-[10px]">
+              <Badge variant="outline" className="text-2xs">
                 {botName}
               </Badge>
             )}
@@ -220,14 +220,14 @@ function CandidateCard({
       </div>
 
       {candidate.evidence_summary && (
-        <div className="rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5 text-[11.5px] text-muted-foreground">
+        <div className="rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5 text-2xs text-muted-foreground">
           <span className="font-medium text-foreground/80">Trace evidence: </span>
           {candidate.evidence_summary}
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-3 tabular-nums">
           <span>uses: {candidate.uses}</span>
           <span>
             clean: {cleanPct !== null ? `${cleanPct}%` : "—"}
@@ -242,7 +242,7 @@ function CandidateCard({
         <button
           type="button"
           onClick={() => setPreviewOpen((o) => !o)}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-2xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
         >
           <ChevronRight
             className={cn("h-3 w-3 transition-transform", previewOpen && "rotate-90")}
@@ -252,7 +252,7 @@ function CandidateCard({
       </div>
 
       {previewOpen && (
-        <pre className="max-h-60 overflow-auto rounded-md border border-border bg-card p-2.5 font-mono text-[11.5px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words">
+        <pre className="max-h-60 overflow-auto rounded-md border border-border bg-card p-2.5 font-mono text-2xs leading-relaxed text-foreground/90 whitespace-pre-wrap break-words">
           {candidate.content || "(empty)"}
         </pre>
       )}
@@ -274,10 +274,10 @@ function VariantRow({
     <div className="rounded-md border border-border/80 bg-card/80 p-2.5 space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <Badge variant="outline" className="font-mono text-[10.5px]">
+          <Badge variant="outline" className="font-mono text-2xs">
             gen {variant.generation}
           </Badge>
-          <span className="inline-flex items-center gap-1 truncate font-mono text-[11.5px] font-medium text-foreground">
+          <span className="inline-flex items-center gap-1 truncate font-mono text-2xs font-medium text-foreground">
             <GitBranch className="h-3 w-3 shrink-0 text-muted-foreground" />
             {variant.branch_name}
           </span>
@@ -296,7 +296,7 @@ function VariantRow({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <div className="flex items-center gap-2.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <div className="flex items-center gap-2.5 text-2xs text-muted-foreground tabular-nums">
             <span className="text-foreground font-medium">score {variant.score.toFixed(2)}</span>
             <span>{formatDuration(variant.duration_ms)}</span>
             <span title="Huxley-Gödel Machine Clade Metaproductivity">
@@ -323,7 +323,7 @@ function VariantRow({
         <p className="text-xs text-foreground/90 leading-snug">{variant.hypothesis}</p>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate font-mono">
           {variant.diff_summary || "No diff summary recorded"}
         </span>
@@ -331,7 +331,7 @@ function VariantRow({
           <button
             type="button"
             onClick={() => setOutputOpen((o) => !o)}
-            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-2xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
           >
             <ChevronRight
               className={cn("h-3 w-3 transition-transform", outputOpen && "rotate-90")}
@@ -342,7 +342,7 @@ function VariantRow({
       </div>
 
       {outputOpen && variant.eval_output && (
-        <pre className="max-h-48 overflow-auto rounded border border-border bg-background p-2 font-mono text-[11px] text-muted-foreground whitespace-pre-wrap break-words">
+        <pre className="max-h-48 overflow-auto rounded border border-border bg-background p-2 font-mono text-2xs text-muted-foreground whitespace-pre-wrap break-words">
           {variant.eval_output}
         </pre>
       )}
@@ -536,7 +536,7 @@ export function EvolutionModal() {
                 <span
                   className={cn(
                     "h-1.5 w-1.5 rounded-full",
-                    autoConfirmEvolution ? "bg-emerald-500" : "bg-muted-foreground/50"
+                    autoConfirmEvolution ? "bg-success" : "bg-muted-foreground/50"
                   )}
                 />
                 Auto-confirm: {autoConfirmEvolution ? "ON" : "OFF"}
@@ -583,43 +583,43 @@ export function EvolutionModal() {
         {/* Top Summary Bar */}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <div className="rounded-lg border border-border bg-muted/25 px-3 py-2">
-            <div className="text-[11px] font-medium text-muted-foreground">
+            <div className="text-2xs font-medium text-muted-foreground">
               Open Friction Episodes
             </div>
-            <div className="mt-0.5 font-mono text-lg font-semibold text-foreground tabular-nums">
+            <div className="mt-0.5 text-lg font-semibold text-foreground tabular-nums">
               {evolutionSummary.open_episodes}
             </div>
           </div>
           <div className="rounded-lg border border-border bg-muted/25 px-3 py-2">
-            <div className="text-[11px] font-medium text-muted-foreground">Pending Candidates</div>
-            <div className="mt-0.5 font-mono text-lg font-semibold text-foreground tabular-nums">
+            <div className="text-2xs font-medium text-muted-foreground">Pending Candidates</div>
+            <div className="mt-0.5 text-lg font-semibold text-foreground tabular-nums">
               {evolutionSummary.pending_candidates}
             </div>
           </div>
           <div className="rounded-lg border border-border bg-muted/25 px-3 py-2">
-            <div className="text-[11px] font-medium text-muted-foreground">
+            <div className="text-2xs font-medium text-muted-foreground">
               Active Pareto Skills
             </div>
             <div className="mt-0.5 flex items-baseline gap-2">
-              <span className="font-mono text-lg font-semibold text-foreground tabular-nums">
+              <span className="text-lg font-semibold text-foreground tabular-nums">
                 {evolutionSummary.active_skills}
               </span>
               {evolutionSummary.retired_skills > 0 && (
-                <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                <span className="text-2xs text-muted-foreground tabular-nums">
                   {evolutionSummary.retired_skills} retired
                 </span>
               )}
             </div>
           </div>
           <div className="rounded-lg border border-border bg-muted/25 px-3 py-2">
-            <div className="text-[11px] font-medium text-muted-foreground">
+            <div className="text-2xs font-medium text-muted-foreground">
               Archive Campaigns &amp; Frontier
             </div>
-            <div className="mt-0.5 flex items-baseline gap-2 font-mono tabular-nums">
+            <div className="mt-0.5 flex items-baseline gap-2 tabular-nums">
               <span className="text-lg font-semibold text-foreground">
                 {evolutionSummary.campaigns_count}
               </span>
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-2xs text-muted-foreground">
                 {evolutionSummary.frontier_variants} frontier · {evolutionSummary.passed_variants}{" "}
                 pass
               </span>
@@ -633,21 +633,21 @@ export function EvolutionModal() {
             <TabsTrigger value="skills">
               <Layers className="h-3.5 w-3.5" />
               Skills &amp; Context (ACE / GEPA)
-              <span className="ml-0.5 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+              <span className="ml-0.5 text-2xs text-muted-foreground tabular-nums">
                 {evolutionCandidates.length}
               </span>
             </TabsTrigger>
             <TabsTrigger value="archive">
               <Cpu className="h-3.5 w-3.5" />
               Code Archive (DGM / HGM)
-              <span className="ml-0.5 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+              <span className="ml-0.5 text-2xs text-muted-foreground tabular-nums">
                 {evolutionCampaigns.length}
               </span>
             </TabsTrigger>
             <TabsTrigger value="friction">
               <AlertTriangle className="h-3.5 w-3.5" />
               Friction Traces
-              <span className="ml-0.5 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+              <span className="ml-0.5 text-2xs text-muted-foreground tabular-nums">
                 {evolutionEpisodes.length}
               </span>
             </TabsTrigger>
@@ -820,23 +820,23 @@ export function EvolutionModal() {
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[13.5px] font-semibold text-foreground">
+                            <span className="text-sm font-semibold text-foreground">
                               {camp.name}
                             </span>
                             <Badge variant={campaignStatusVariant(camp.status)}>
                               {camp.status}
                             </Badge>
-                            <Badge variant="outline" className="font-mono text-[10.5px]">
+                            <Badge variant="outline" className="font-mono text-2xs">
                               gen {camp.current_generation}/{camp.max_generations}
                             </Badge>
                             {botName && (
-                              <Badge variant="secondary" className="text-[10.5px]">
+                              <Badge variant="secondary" className="text-2xs">
                                 {botName}
                               </Badge>
                             )}
                           </div>
                           <p className="text-xs text-foreground/90">{camp.objective}</p>
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-2xs text-muted-foreground">
                             <span>eval: {camp.eval_cmd}</span>
                             {camp.repo_path && (
                               <span className="truncate max-w-[280px]">{camp.repo_path}</span>
@@ -844,11 +844,11 @@ export function EvolutionModal() {
                           </div>
                           {camp.protected_paths.length > 0 && (
                             <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                              <span className="text-[10.5px] text-muted-foreground">
+                              <span className="text-2xs text-muted-foreground">
                                 protected:
                               </span>
                               {camp.protected_paths.map((pp) => (
-                                <Badge key={pp} variant="outline" className="px-1.5 py-0 text-[10px]">
+                                <Badge key={pp} variant="outline" className="px-1.5 py-0 text-2xs">
                                   {pp}
                                 </Badge>
                               ))}
@@ -881,7 +881,7 @@ export function EvolutionModal() {
                       </div>
 
                       {variants.length === 0 ? (
-                        <div className="rounded-md border border-dashed border-border/70 px-3 py-2 text-[11.5px] text-muted-foreground">
+                        <div className="rounded-md border border-dashed border-border/70 px-3 py-2 text-2xs text-muted-foreground">
                           No archived variants yet. Click{" "}
                           <span className="font-medium text-foreground">Run Generation Step</span>{" "}
                           to evaluate the first worktree mutation.
@@ -929,19 +929,19 @@ export function EvolutionModal() {
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge variant="warning">{frictionKindLabel(ep.kind)}</Badge>
                           {ep.tool_name && <Badge variant="info">{ep.tool_name}</Badge>}
-                          <Badge variant="outline" className="font-mono tabular-nums">
+                          <Badge variant="outline" className="tabular-nums">
                             ×{ep.occurrences}
                           </Badge>
                           <Badge variant={ep.consumed ? "secondary" : "success"}>
                             {ep.consumed ? "consumed" : "open"}
                           </Badge>
                           {botName && (
-                            <Badge variant="outline" className="text-[10px]">
+                            <Badge variant="outline" className="text-2xs">
                               {botName}
                             </Badge>
                           )}
                         </div>
-                        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                        <span className="text-2xs text-muted-foreground tabular-nums">
                           {formatDateTime(ep.mined_at)}
                         </span>
                       </div>

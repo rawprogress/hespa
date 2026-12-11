@@ -78,7 +78,7 @@ export function EndpointBotFields({
           autoComplete="off"
           spellCheck={false}
         />
-        {urlError && <p className="text-[11px] text-destructive">{urlError}</p>}
+        {urlError && <p className="text-2xs text-destructive">{urlError}</p>}
       </div>
       <div className="space-y-1">
         <label className="flex items-center gap-1.5 text-xs font-medium">
@@ -118,7 +118,7 @@ export function EndpointBotFields({
             </Button>
           )}
         </div>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           Stored by the daemon in <code className="font-mono">secrets.env</code> (mode 0600) and only
           passed to the agent's environment. Never shown again.
         </p>
@@ -153,14 +153,14 @@ export function EndpointBotFields({
           />
         </div>
         {listForUrl && endpointModels.error && (
-          <p className="text-[11px] text-destructive">{endpointModels.error}</p>
+          <p className="text-2xs text-destructive">{endpointModels.error}</p>
         )}
         {models.length > 0 && (
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             {models.length} models at {endpointHost(url)}
             {endpointModels.cached ? " (cached)" : ""}
             {noTools > 0 && (
-              <span className="text-amber-600 dark:text-amber-400">
+              <span className="text-warning">
                 {" "}
                 · {noTools} without tool calling
               </span>
@@ -196,8 +196,8 @@ export function EndpointBotFields({
                     </span>
                   )}
                   <span
-                    className={`shrink-0 text-[11px] ${
-                      lacksTools(m) ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"
+                    className={`shrink-0 text-2xs ${
+                      lacksTools(m) ? "text-warning" : "text-muted-foreground"
                     }`}
                   >
                     {capabilityHint(m)}
@@ -225,7 +225,7 @@ export function EndpointBotFields({
           spellCheck={false}
         />
         {selected && lacksTools(selected) && (
-          <p className="flex items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400">
+          <p className="flex items-center gap-1.5 text-2xs text-warning">
             <AlertCircle className="h-3.5 w-3.5" />
             This model cannot call tools: agent turns need tool calling.
           </p>

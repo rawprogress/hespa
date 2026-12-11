@@ -109,7 +109,7 @@ function relative(iso: string): string {
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
-    <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+    <h3 className="text-xs font-medium text-muted-foreground">
       {children}
     </h3>
   );
@@ -148,7 +148,7 @@ function PairingPanel({
         </div>
       </div>
       <div className="flex w-full items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5">
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground" title={pairing.url}>
+        <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground" title={pairing.url}>
           {pairing.base_url}
         </span>
         <Badge variant="outline" className="hidden shrink-0 sm:inline-flex">
@@ -170,7 +170,7 @@ function PairingPanel({
         </button>
       </div>
       {(pairing.warnings ?? []).map((w) => (
-        <div key={w} className="flex w-full gap-2 text-xs text-amber-600 dark:text-amber-400">
+        <div key={w} className="flex w-full gap-2 text-xs text-warning">
           <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="min-w-0 break-words">{w}</span>
         </div>
@@ -204,11 +204,11 @@ function DeviceRow({
     <li className="flex items-center gap-3 px-3 py-2.5">
       <MonitorSmartphone className="h-4 w-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2 text-[13px]">
+        <div className="flex items-center gap-2 text-sm">
           <span className="truncate font-medium">{device.label}</span>
           {current && <Badge variant="secondary">This device</Badge>}
         </div>
-        <div className="truncate text-[11px] text-muted-foreground">
+        <div className="truncate text-2xs text-muted-foreground">
           {device.origin === "pairing" ? "Paired" : "Signed in with token"} · active{" "}
           {relative(device.last_seen_at)}
           {device.push_subscriptions ? " · notifications on" : ""}
@@ -223,7 +223,7 @@ function DeviceRow({
 
 function StatusRow({ label, value, ok }: { label: string; value: string; ok?: boolean }) {
   return (
-    <div className="flex items-start justify-between gap-4 py-1.5 text-[13px]">
+    <div className="flex items-start justify-between gap-4 py-1.5 text-sm">
       <span className="shrink-0 text-muted-foreground">{label}</span>
       <span
         className={cn(
@@ -233,7 +233,7 @@ function StatusRow({ label, value, ok }: { label: string; value: string; ok?: bo
       >
         {ok !== undefined && (
           <span
-            className={cn("h-1.5 w-1.5 rounded-full", ok ? "bg-emerald-500" : "bg-muted-foreground/50")}
+            className={cn("h-1.5 w-1.5 rounded-full", ok ? "bg-success" : "bg-muted-foreground/50")}
           />
         )}
         {value}
@@ -413,11 +413,11 @@ export function DevicesDialog() {
 
           <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-[13px] font-medium">
+              <div className="flex items-center gap-2 text-sm font-medium">
                 {pushOn ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4 text-muted-foreground" />}
                 Notifications on this device
               </div>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">
+              <p className="mt-0.5 text-2xs text-muted-foreground">
                 {support.supported
                   ? "Permission prompts, questions, plan reviews, long turns and failures."
                   : PUSH_UNSUPPORTED_HINTS[support.reason]}
@@ -434,7 +434,7 @@ export function DevicesDialog() {
               />
             )}
           </div>
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
+          <p className="text-2xs leading-relaxed text-muted-foreground">
             Web Push is delivered through your browser vendor's push service (end-to-end
             encrypted); Hespa uses no other relay. Quiet hours and priorities are set under{" "}
             <code className="font-mono">[notifications]</code> in config.toml.
@@ -445,7 +445,7 @@ export function DevicesDialog() {
               aria-label="Test notification priority"
               value={testPriority}
               onChange={(e) => setTestPriority(e.target.value as PriorityChoice)}
-              className="h-8 rounded-md border border-border bg-background px-2 text-[12px]"
+              className="h-8 rounded-md border border-border bg-background px-2 text-xs"
             >
               {TEST_PRIORITIES.map((p) => (
                 <option key={p.value} value={p.value}>

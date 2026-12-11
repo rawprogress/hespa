@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { handleMarkdownCopyClick, summarizeToolInput } from "@/lib/format";
 import { renderMarkdown } from "@/lib/markdown";
+import { useExitList } from "@/lib/motion";
 import {
   DEFAULT_PLAN_FEEDBACK,
   describeSuggestions,
@@ -23,26 +24,39 @@ import { cn } from "@/lib/utils";
 /** Withdrawn prompts fade out on their own after this long. */
 const WITHDRAWN_DISMISS_MS = 10_000;
 
-const CARD = "rounded-xl border bg-card p-3.5 shadow-lg space-y-2.5";
-const ACTION = "min-h-9 sm:min-h-0";
+const CARD = "space-y-3 rounded-2xl border bg-popover p-4 shadow-lg";
+const ACTION = "h-9 sm:h-8";
 
 /**
  * Stack of the active session's pending prompts (permission requests, `AskUserQuestion`
  * questions, `ExitPlanMode` plan reviews) plus recently withdrawn ones, pinned above the
  * composer.
  */
+const permKey = (p: PendingPermission) => p.request_id;
+
 export function PromptStack() {
   const { pendingPermissions, withdrawnPermissions } = useHespa();
-  if (pendingPermissions.length === 0 && withdrawnPermissions.length === 0) return null;
+  const pending = useExitList(pendingPermissions, permKey, 260);
+  if (pending.length === 0 && withdrawnPermissions.length === 0) return null;
   return (
     // Same column as the timeline and composer: padding outside the 780px measure.
-    <div className="max-h-[65dvh] w-full overflow-y-auto px-3 pb-2 sm:px-6">
-      <div className="mx-auto w-full max-w-[780px] space-y-2">
+    <div className="max-h-[65dvh] w-full overflow-y-auto px-3 pb-2 sm:px-8">
+      <div className="mx-auto w-full max-w-[776px] space-y-2">
         {withdrawnPermissions.map((w) => (
           <WithdrawnCard key={w.request_id} perm={w} />
         ))}
-        {pendingPermissions.map((p) => (
-          <PromptCard key={p.request_id} perm={p} />
+        {pending.map(({ key, item, leaving }) => (
+          // Arrives with one soft glow; once answered it folds away while the rest move up.
+          <div
+            key={key}
+            className={cn("hespa-collapsible", !leaving && "hespa-enter")}
+            data-open={leaving ? undefined : ""}
+            inert={leaving || undefined}
+          >
+            <div className="hespa-attention rounded-xl">
+              <PromptCard perm={item} />
+            </div>
+          </div>
         ))}
       </div>
     </div>
@@ -99,11 +113,13 @@ function PermissionCard({
   return (
     <section
       aria-label={`Permission required: ${perm.tool_name}`}
-      className={cn(CARD, "border-amber-500/40")}
+      className={cn(CARD, "border-warning/35")}
     >
       <div className="flex items-center gap-2">
-        <ShieldAlert className="h-4 w-4 shrink-0 text-amber-500" />
-        <span className="text-xs font-semibold text-foreground">Permission required</span>
+        <span aria-hidden className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-warning-soft text-warning">
+          <ShieldAlert className="h-3.5 w-3.5" />
+        </span>
+        <span className="text-sm font-semibold text-foreground">Permission required</span>
         <Badge variant="warning">{perm.tool_name}</Badge>
       </div>
 
@@ -113,7 +129,7 @@ function PermissionCard({
         </div>
       ) : (
         (perm.description || perm.input != null) && (
-          <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background p-2 font-mono text-xs text-muted-foreground">
+          <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-[var(--code-bg)] p-2.5 font-mono text-xs text-muted-foreground">
             {perm.description ||
               (typeof perm.input === "string" ? perm.input : JSON.stringify(perm.input, null, 2))}
           </pre>
@@ -122,7 +138,7 @@ function PermissionCard({
 
       <div className="flex flex-wrap items-center gap-2">
         <Button
-          variant="success"
+          variant="default"
           size="sm"
           onClick={() => respond({ kind: "allow_once" })}
           className={ACTION}
@@ -131,7 +147,7 @@ function PermissionCard({
         </Button>
         {always && (
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             onClick={() => respond({ kind: "allow_always" })}
             title={`Always allow: ${always}`}
@@ -139,12 +155,12 @@ function PermissionCard({
             className={cn(ACTION, "max-w-full")}
           >
             <span>Always allow</span>
-            <span className="min-w-0 max-w-[18rem] truncate font-mono text-[11px] opacity-75">
+            <span className="min-w-0 max-w-[18rem] truncate font-mono text-2xs opacity-75">
               {always}
             </span>
           </Button>
         )}
-        <Button variant="destructive" size="sm" onClick={deny} className={ACTION}>
+        <Button variant="secondary" size="sm" onClick={deny} className={cn(ACTION, "hover:text-destructive")}>
           Deny
         </Button>
         <Input
@@ -158,7 +174,7 @@ function PermissionCard({
           }}
           aria-label="Deny reason"
           placeholder="Optional deny reason…"
-          className="h-8 min-w-[160px] flex-1 text-xs sm:h-7"
+          className="h-9 min-w-[160px] flex-1 text-sm sm:h-8"
         />
       </div>
     </section>
@@ -221,15 +237,17 @@ function QuestionCard({
   return (
     <section
       aria-label={questions.length === 1 ? "Question" : `${questions.length} questions`}
-      className={cn(CARD, "border-foreground/15")}
+      className={cn(CARD, "border-border-strong")}
     >
       <div className="flex items-center gap-2">
-        <MessageCircleQuestion className="h-4 w-4 shrink-0 text-foreground" />
-        <span className="text-xs font-semibold text-foreground">
+        <span aria-hidden className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-signal-soft text-signal">
+          <MessageCircleQuestion className="h-3.5 w-3.5" />
+        </span>
+        <span className="text-sm font-semibold text-foreground">
           {questions.length === 1 ? "Question" : `${questions.length} questions`}
         </span>
         {questions.length > 1 && (
-          <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+          <span className="ml-auto text-2xs tabular-nums text-muted-foreground">
             {answeredCount}/{questions.length} answered
           </span>
         )}
@@ -271,7 +289,7 @@ function QuestionCard({
             Decline
           </Button>
           {!complete && (
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-2xs text-muted-foreground">
               {questions.length > 1 ? "Answer every question to submit" : "Pick an answer to submit"}
             </span>
           )}
@@ -282,9 +300,9 @@ function QuestionCard({
 }
 
 const OPTION_ROW =
-  "flex min-h-9 cursor-pointer items-start gap-2.5 rounded-md border border-border px-2.5 py-1.5 transition-colors hover:bg-accent/50 has-[:checked]:border-foreground/30 has-[:checked]:bg-accent has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring sm:min-h-0";
+  "flex min-h-9 cursor-pointer items-start gap-2.5 rounded-md border border-border px-2.5 py-1.5 transition-colors hover:bg-accent/50 has-[:checked]:border-signal/50 has-[:checked]:bg-signal-soft has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring sm:min-h-0";
 const OPTION_INPUT =
-  "mt-[3px] h-3.5 w-3.5 shrink-0 cursor-pointer accent-foreground focus-visible:outline-none";
+  "mt-[3px] h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--signal)] focus-visible:outline-none";
 
 function QuestionField({
   q,
@@ -323,11 +341,11 @@ function QuestionField({
 
   return (
     <fieldset className="min-w-0 space-y-1.5">
-      <legend className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[13px] font-medium leading-snug text-foreground">
+      <legend className="mb-1.5 flex flex-wrap items-center gap-1.5 text-sm font-medium leading-snug text-foreground">
         {q.header && <Badge variant="secondary">{q.header}</Badge>}
         <span className="min-w-0 break-words">{q.question}</span>
         {q.multiSelect && (
-          <span className="text-[11px] font-normal text-muted-foreground">Select all that apply</span>
+          <span className="text-2xs font-normal text-muted-foreground">Select all that apply</span>
         )}
       </legend>
 
@@ -343,7 +361,7 @@ function QuestionField({
           }}
           aria-label={q.question}
           placeholder="Type your answer…"
-          className="h-9 text-[13px] sm:h-8"
+          className="h-9 text-sm sm:h-8"
         />
       ) : (
         <div className="grid gap-1.5" role={q.multiSelect ? "group" : "radiogroup"}>
@@ -358,7 +376,7 @@ function QuestionField({
                 className={OPTION_INPUT}
               />
               <span className="min-w-0">
-                <span className="block break-words text-[13px] text-foreground">{o.label}</span>
+                <span className="block break-words text-sm text-foreground">{o.label}</span>
                 {o.description && (
                   <span className="block break-words text-xs text-muted-foreground">
                     {o.description}
@@ -382,7 +400,7 @@ function QuestionField({
             />
             <label
               htmlFor={`${groupName}-other`}
-              className="shrink-0 cursor-pointer text-[13px] text-foreground"
+              className="shrink-0 cursor-pointer text-sm text-foreground"
             >
               Other
             </label>
@@ -406,7 +424,7 @@ function QuestionField({
               }}
               aria-label={`Other answer: ${q.question}`}
               placeholder="Type your own answer…"
-              className="h-7 min-w-0 flex-1 border-transparent bg-transparent px-1.5 text-[13px] shadow-none focus-visible:border-input focus-visible:bg-background"
+              className="h-7 min-w-0 flex-1 border-transparent bg-transparent px-1.5 text-sm shadow-none focus-visible:border-input focus-visible:bg-background"
             />
           </div>
         </div>
@@ -442,16 +460,18 @@ function PlanCard({
     });
 
   return (
-    <section aria-label="Plan review" className={cn(CARD, "border-foreground/15")}>
+    <section aria-label="Plan review" className={cn(CARD, "border-border-strong")}>
       <div className="flex items-center gap-2">
-        <ClipboardList className="h-4 w-4 shrink-0 text-foreground" />
-        <span className="text-xs font-semibold text-foreground">Plan ready for review</span>
+        <span aria-hidden className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-signal-soft text-signal">
+          <ClipboardList className="h-3.5 w-3.5" />
+        </span>
+        <span className="text-sm font-semibold text-foreground">Plan ready for review</span>
       </div>
 
       {plan ? (
         <div
           onClick={handleMarkdownCopyClick}
-          className="hespa-md max-h-[40dvh] overflow-y-auto rounded-md border border-border bg-background px-3 py-2 text-[13px]"
+          className="hespa-md max-h-[40dvh] overflow-y-auto rounded-lg border border-border bg-background px-3.5 py-2.5 text-sm"
           dangerouslySetInnerHTML={{ __html: planHtml }}
         />
       ) : (
@@ -475,7 +495,7 @@ function PlanCard({
             }}
             aria-label="Plan feedback"
             placeholder="What should change in the plan? (optional)"
-            className="min-h-[64px] text-[13px]"
+            className="min-h-[64px] text-sm"
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="default" size="sm" onClick={keepPlanning} className={ACTION}>
@@ -489,7 +509,7 @@ function PlanCard({
             >
               Back
             </Button>
-            <span className="hidden text-[11px] text-muted-foreground sm:inline">
+            <span className="hidden text-2xs text-muted-foreground sm:inline">
               ⌘/Ctrl+Enter to send
             </span>
           </div>
@@ -497,7 +517,7 @@ function PlanCard({
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             onClick={() => respond({ kind: "allow_always" })}
             className={ACTION}

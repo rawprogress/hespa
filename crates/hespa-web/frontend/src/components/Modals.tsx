@@ -162,7 +162,7 @@ function AcpAgentEditor({
           />
         </div>
       ) : selected ? (
-        <p className="font-mono text-[11px] text-muted-foreground">
+        <p className="font-mono text-2xs text-muted-foreground">
           {selected.available
             ? `${[selected.command, ...selected.args].join(" ")}${selected.version ? ` · ${selected.version}` : ""}`
             : `\`${selected.command}\` not found on PATH`}
@@ -810,7 +810,7 @@ export function WorkspaceModals() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Edit Bot · {editingBot?.name}</DialogTitle>
-            <DialogDescription className="font-mono text-[11px] break-all">
+            <DialogDescription className="font-mono text-2xs break-all">
               {editingBot?.workspace_path}
             </DialogDescription>
           </DialogHeader>
@@ -899,7 +899,7 @@ export function WorkspaceModals() {
                   onChange={(e) => setEditPersona(e.target.value)}
                   placeholder="Role, architectural guidelines, or project context…"
                 />
-                <p className="text-[11px] text-muted-foreground">{PERSONA_FIELD_HINT}</p>
+                <p className="text-2xs text-muted-foreground">{PERSONA_FIELD_HINT}</p>
               </div>
               {editEngine === "antigravity" && (
                 <div className="space-y-1">
@@ -912,7 +912,7 @@ export function WorkspaceModals() {
                     <option value="isolated">Isolated (Hespa profile for this bot)</option>
                     <option value="shared">Shared (your Antigravity profile)</option>
                   </NativeSelect>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-2xs text-muted-foreground">
                     Isolated runs <code className="font-mono">agy acp</code> without your global
                     skills, commands and MCP servers. Sign-in is shared. Default follows{" "}
                     <code className="font-mono">[engine.antigravity] isolated_profile</code>.
@@ -927,7 +927,7 @@ export function WorkspaceModals() {
                     Container Sandbox
                   </span>
                   {editSandboxMode !== "off" && (
-                    <Badge variant="secondary" className="text-[10px]">
+                    <Badge variant="secondary" className="text-2xs">
                       {editSandboxMode}
                       {editSandboxNetworkNone ? " · net:off" : ""}
                     </Badge>
@@ -935,7 +935,7 @@ export function WorkspaceModals() {
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-medium text-muted-foreground">
+                    <label className="text-2xs font-medium text-muted-foreground">
                       Sandbox Backend
                     </label>
                     <NativeSelect
@@ -948,7 +948,7 @@ export function WorkspaceModals() {
                     </NativeSelect>
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] font-medium text-muted-foreground">
+                    <label className="text-2xs font-medium text-muted-foreground">
                       Container Image (optional)
                     </label>
                     <Input
@@ -963,9 +963,9 @@ export function WorkspaceModals() {
                 <div className="flex items-center justify-between gap-3 pt-0.5">
                   <div className="space-y-0.5">
                     <div className="text-xs font-medium text-foreground">
-                      Disable Network (<code className="font-mono text-[11px]">--network none</code>)
+                      Disable Network (<code className="font-mono text-2xs">--network none</code>)
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-2xs text-muted-foreground">
                       Block outbound container networking during sandboxed turns (fail-closed).
                     </div>
                   </div>
@@ -1081,15 +1081,15 @@ export function WorkspaceModals() {
                       <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                         <Badge variant="outline">{botName}</Badge>
                         <span>{sessTitle}</span>
-                        <span className="font-mono text-[10.5px] text-muted-foreground">
+                        <span className="font-mono text-2xs text-muted-foreground">
                           #{hit.seq}
                         </span>
                       </div>
-                      <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                      <span className="text-2xs text-muted-foreground tabular-nums">
                         {formatDateTime(hit.ts)}
                       </span>
                     </div>
-                    <p className="line-clamp-3 font-mono text-[11.5px] text-muted-foreground whitespace-pre-wrap">
+                    <p className="line-clamp-3 font-mono text-2xs text-muted-foreground whitespace-pre-wrap">
                       {hit.snippet}
                     </p>
                   </button>
@@ -1111,7 +1111,7 @@ export function WorkspaceModals() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Target className="h-4 w-4 text-sky-400" />
+              <Target className="h-4 w-4 text-signal" />
               Configure Autonomous Goal (/goal)
             </DialogTitle>
             <DialogDescription>
@@ -1197,7 +1197,7 @@ export function WorkspaceModals() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Repeat className="h-4 w-4 text-sky-400" />
+              <Repeat className="h-4 w-4 text-signal" />
               Configure Recurring Loop (/loop)
             </DialogTitle>
             <DialogDescription>
@@ -1406,7 +1406,7 @@ export function WorkspaceModals() {
                 className="font-mono"
                 placeholder="HESPA_REMOTE_TOKEN"
               />
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-2xs text-muted-foreground">
                 Environment variable name (or <code className="font-mono">secret:ref</code>) holding
                 the peer bearer token.
               </p>
@@ -1431,7 +1431,7 @@ export function WorkspaceModals() {
               <KeyRound className="h-4 w-4 text-muted-foreground" />
               Remote Host Auth · {editingHost?.name}
             </DialogTitle>
-            <DialogDescription className="font-mono text-[11px] break-all">
+            <DialogDescription className="font-mono text-2xs break-all">
               {editingHost?.ws_url}
             </DialogDescription>
           </DialogHeader>
@@ -1445,7 +1445,7 @@ export function WorkspaceModals() {
                   className="font-mono"
                   placeholder="HESPA_REMOTE_TOKEN"
                 />
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-2xs text-muted-foreground">
                   Leave blank to clear bearer authentication for this remote peer.
                 </p>
               </div>
@@ -1534,7 +1534,7 @@ export function WorkspaceModals() {
                   >
                     <div className="min-w-0">
                       <div className="truncate text-xs font-medium text-foreground">{cp.label}</div>
-                      <div className="font-mono text-[11px] text-muted-foreground">
+                      <div className="font-mono text-2xs text-muted-foreground">
                         {cp.git_head.slice(0, 8)} · {formatDateTime(cp.created_at)}
                       </div>
                     </div>
@@ -1640,7 +1640,7 @@ function RewindPreviewBody({ preview }: { preview: RewindPreviewState }) {
           {preview.files.length > 0 && (
             <>
               {" "}
-              (<span className="text-emerald-500">+{additions}</span>{" "}
+              (<span className="text-success">+{additions}</span>{" "}
               <span className="text-destructive">−{deletions}</span>). Untracked
               files are kept.
             </>
@@ -1655,15 +1655,15 @@ function RewindPreviewBody({ preview }: { preview: RewindPreviewState }) {
               <summary className="flex cursor-pointer items-center gap-2 px-2.5 py-1.5 text-xs">
                 <span className="w-4 font-mono text-muted-foreground">{f.status}</span>
                 <span className="min-w-0 flex-1 truncate font-mono text-foreground">{f.path}</span>
-                <span className="font-mono text-emerald-500">+{f.additions}</span>
+                <span className="font-mono text-success">+{f.additions}</span>
                 <span className="font-mono text-destructive">−{f.deletions}</span>
               </summary>
               {f.patch ? (
-                <pre className="max-h-64 overflow-auto border-t border-border px-2.5 py-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
+                <pre className="max-h-64 overflow-auto border-t border-border px-2.5 py-2 font-mono text-2xs leading-relaxed text-muted-foreground">
                   {f.patch}
                 </pre>
               ) : (
-                <div className="border-t border-border px-2.5 py-2 text-[11px] text-muted-foreground">
+                <div className="border-t border-border px-2.5 py-2 text-2xs text-muted-foreground">
                   Patch not shown (too large).
                 </div>
               )}

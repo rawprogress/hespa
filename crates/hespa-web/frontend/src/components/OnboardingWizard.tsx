@@ -238,7 +238,7 @@ export function OnboardingWizard() {
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs font-medium text-foreground">
                 <span>Detected Engine CLIs</span>
-                <span className="font-mono text-[11px] text-muted-foreground">
+                <span className="text-2xs text-subtle-foreground tabular-nums">
                   {readyEngines.length} ready
                 </span>
               </div>
@@ -284,9 +284,9 @@ export function OnboardingWizard() {
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-xs font-medium text-foreground">
                           {eng.available && eng.logged_in ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                            <CheckCircle2 className="h-3.5 w-3.5 text-success" />
                           ) : eng.available ? (
-                            <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
+                            <AlertTriangle className="h-3.5 w-3.5 text-warning" />
                           ) : (
                             <CircleDashed className="h-3.5 w-3.5 text-muted-foreground" />
                           )}
@@ -294,11 +294,11 @@ export function OnboardingWizard() {
                         </div>
                         <span
                           className={cn(
-                            "rounded-full px-2 py-0.5 font-mono text-[10.5px]",
+                            "rounded-sm px-1.5 py-0.5 text-2xs",
                             eng.available && eng.logged_in
-                              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                              ? "bg-success-soft text-success"
                               : eng.available
-                                ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                                ? "bg-warning-soft text-warning"
                                 : "bg-secondary text-muted-foreground"
                           )}
                         >
@@ -312,18 +312,18 @@ export function OnboardingWizard() {
 
                       {copyTarget && (
                         <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-2.5 py-1.5">
-                          <code className="truncate font-mono text-[11px] text-muted-foreground">
+                          <code className="truncate font-mono text-2xs text-muted-foreground">
                             {copyTarget}
                           </code>
                           <button
                             type="button"
                             onClick={() => copyCommand(eng.engine, copyTarget)}
-                            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
                             title="Copy command"
                           >
                             {copiedKey === eng.engine ? (
                               <>
-                                <Check className="h-3 w-3 text-emerald-500" />
+                                <Check className="h-3 w-3 text-success" />
                                 Copied
                               </>
                             ) : (
@@ -344,29 +344,29 @@ export function OnboardingWizard() {
                       {endpointState === "missing" ? (
                         <CircleDashed className="h-3.5 w-3.5 text-muted-foreground" />
                       ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-success" />
                       )}
                       <span>OpenAI-compatible endpoint</span>
                     </div>
                     <span
                       className={cn(
-                        "rounded-full px-2 py-0.5 font-mono text-[10.5px]",
+                        "rounded-sm px-1.5 py-0.5 text-2xs",
                         endpointState === "missing"
                           ? "bg-secondary text-muted-foreground"
-                          : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                          : "bg-success-soft text-success"
                       )}
                     >
                       {endpointState === "missing" ? "needs OpenCode" : "via OpenCode"}
                     </span>
                   </div>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-2xs text-muted-foreground">
                     Venice, OpenRouter, Ollama, LM Studio, vLLM or any other OpenAI-compatible API.
                   </p>
                   {endpointState === "missing" && <CommandChip command={OPENCODE_INSTALL_COMMAND} />}
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 rounded-lg border border-border/70 bg-secondary/40 px-3 py-2 text-[11.5px] text-muted-foreground">
+              <div className="flex items-center gap-2 rounded-lg border border-border/70 bg-secondary/40 px-3 py-2 text-2xs text-muted-foreground">
                 <Terminal className="h-3.5 w-3.5 shrink-0" />
                 <span>
                   Want guided CLI installation &amp; Tailscale setup? Run{" "}
@@ -399,7 +399,7 @@ export function OnboardingWizard() {
                       )}
                     >
                       <span className="text-xs font-medium text-foreground">{m.label}</span>
-                      <span className="text-[10.5px] text-muted-foreground">
+                      <span className="text-2xs text-muted-foreground">
                         {m.isDark ? "Dark" : "Light"}
                       </span>
                     </button>
@@ -422,7 +422,7 @@ export function OnboardingWizard() {
           <div className="space-y-4">
             <RecipeList entries={galleryEntries} picked={picked} onToggle={togglePick} />
             {!createdBot && (
-              <div className="text-[11.5px] text-muted-foreground">
+              <div className="text-2xs text-muted-foreground">
                 Waiting for the bot to be created… If the daemon reported an error, go back and
                 adjust the bot.
               </div>

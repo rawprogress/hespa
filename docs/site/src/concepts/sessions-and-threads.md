@@ -15,7 +15,7 @@ hespa session interrupt "coder/Refactor auth"
 ```
 
 TUI: `Ctrl+B` opens a sub-thread (`/worktree` for a worktree); threads appear under the
-bot in the sidebar. Web PWA: the thread list of a bot, or `⌘/Ctrl+N`.
+bot in the sidebar. Web PWA: the thread list of a bot in the navigation panel (`⌘/Ctrl+B`), or `⌘/Ctrl+N`.
 
 ## Referring to a session
 

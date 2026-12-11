@@ -30,33 +30,71 @@ export function EmptyState({
       data-testid="empty-state"
       className={cn(
         "flex flex-col items-center text-center",
-        compact ? "gap-1.5 px-3 py-8" : "gap-2 px-4 py-16",
+        compact ? "gap-1.5 px-3 py-8" : "gap-2 px-4 py-20",
         className
       )}
     >
-      <Icon aria-hidden className={cn("text-muted-foreground/60", compact ? "h-5 w-5" : "h-6 w-6")} />
-      <p className="text-sm font-medium text-foreground">{title}</p>
-      {hint && <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">{hint}</p>}
-      {action && <div className="mt-2 flex flex-wrap items-center justify-center gap-2">{action}</div>}
+      {compact ? (
+        <Icon aria-hidden className="hespa-float mb-1 h-5 w-5 text-subtle-foreground" />
+      ) : (
+        <span
+          aria-hidden
+          className="mb-2 grid h-11 w-11 place-items-center rounded-xl border border-border bg-card text-muted-foreground shadow-xs"
+        >
+          <Icon className="h-5 w-5" />
+        </span>
+      )}
+      <p className={cn("font-medium text-foreground", compact ? "text-sm" : "text-base")}>{title}</p>
+      {hint && <p className="max-w-sm text-sm text-pretty text-muted-foreground">{hint}</p>}
+      {action && <div className="mt-3 flex flex-wrap items-center justify-center gap-2">{action}</div>}
     </div>
   );
 }
 
-export function LoadingState({ label = "Loading…", className, compact }: StateProps & { label?: string }) {
+/**
+ * Loading placeholder: skeleton rows (the shape of a list) with a screen-reader label.
+ * `compact` keeps the old single-line spinner for tight spots.
+ */
+export function LoadingState({
+  label = "Loading…",
+  className,
+  compact,
+  rows = 3,
+}: StateProps & { label?: string; rows?: number }) {
+  if (compact) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className={cn("flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground", className)}
+      >
+        <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />
+        {label}
+      </div>
+    );
+  }
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className={cn(
-        "flex items-center justify-center gap-2 text-xs text-muted-foreground",
-        compact ? "py-8" : "py-16",
-        className
-      )}
-    >
-      <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />
-      {label}
+    <div role="status" aria-live="polite" className={cn("mx-auto w-full max-w-3xl space-y-2.5 px-4 py-6", className)}>
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: rows }, (_, i) => (
+        <SkeletonRow key={i} wide={i % 2 === 0} />
+      ))}
     </div>
   );
+}
+
+/** One list-row-shaped skeleton (title + meta line). */
+export function SkeletonRow({ wide = true, className }: { wide?: boolean; className?: string }) {
+  return (
+    <div aria-hidden className={cn("rounded-lg border border-border bg-card p-3.5", className)}>
+      <div className={cn("hespa-skeleton h-3.5", wide ? "w-2/5" : "w-1/3")} />
+      <div className={cn("hespa-skeleton mt-2.5 h-3", wide ? "w-4/5" : "w-3/5")} />
+    </div>
+  );
+}
+
+export function Skeleton({ className }: { className?: string }) {
+  return <div aria-hidden className={cn("hespa-skeleton h-3.5", className)} />;
 }
 
 export function ErrorState({
@@ -71,14 +109,22 @@ export function ErrorState({
       role="alert"
       className={cn(
         "flex flex-col items-center text-center",
-        compact ? "gap-1.5 px-3 py-8" : "gap-2 px-4 py-16",
+        compact ? "gap-1.5 px-3 py-8" : "gap-2 px-4 py-20",
         className
       )}
     >
-      <AlertTriangle aria-hidden className="h-5 w-5 text-destructive" />
-      <p className="text-sm font-medium text-foreground">{title}</p>
-      {detail && <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">{detail}</p>}
-      {action && <div className="mt-2 flex flex-wrap items-center justify-center gap-2">{action}</div>}
+      <span
+        aria-hidden
+        className={cn(
+          "grid place-items-center rounded-xl bg-danger-soft text-destructive",
+          compact ? "mb-1 h-8 w-8" : "mb-2 h-11 w-11"
+        )}
+      >
+        <AlertTriangle className="h-5 w-5" />
+      </span>
+      <p className={cn("font-medium text-foreground", compact ? "text-sm" : "text-base")}>{title}</p>
+      {detail && <p className="max-w-sm text-sm text-pretty text-muted-foreground">{detail}</p>}
+      {action && <div className="mt-3 flex flex-wrap items-center justify-center gap-2">{action}</div>}
     </div>
   );
 }

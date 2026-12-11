@@ -42,56 +42,56 @@ function SourceKindBadge({ kind }: { kind: PlaybookSourceKind }) {
   switch (kind) {
     case "video":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
-          <Film className="h-3 w-3 text-sky-400" />
+        <Badge variant="outline" className="gap-1">
+          <Film className="h-3 w-3 text-muted-foreground" />
           video
         </Badge>
       );
     case "audio":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
-          <Headphones className="h-3 w-3 text-violet-400" />
+        <Badge variant="outline" className="gap-1">
+          <Headphones className="h-3 w-3 text-muted-foreground" />
           audio
         </Badge>
       );
     case "document":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
-          <FileText className="h-3 w-3 text-amber-400" />
+        <Badge variant="outline" className="gap-1">
+          <FileText className="h-3 w-3 text-muted-foreground" />
           doc
         </Badge>
       );
     case "image":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
-          <ImageIcon className="h-3 w-3 text-emerald-400" />
+        <Badge variant="outline" className="gap-1">
+          <ImageIcon className="h-3 w-3 text-muted-foreground" />
           image
         </Badge>
       );
     case "codebase":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
-          <Code2 className="h-3 w-3 text-cyan-400" />
+        <Badge variant="outline" className="gap-1">
+          <Code2 className="h-3 w-3 text-muted-foreground" />
           code
         </Badge>
       );
     case "session":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
-          <MessageSquare className="h-3 w-3 text-emerald-400" />
+        <Badge variant="outline" className="gap-1">
+          <MessageSquare className="h-3 w-3 text-muted-foreground" />
           session
         </Badge>
       );
     case "text_file":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
+        <Badge variant="outline" className="gap-1">
           <FileText className="h-3 w-3 text-muted-foreground" />
           text
         </Badge>
       );
     default:
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
+        <Badge variant="outline" className="gap-1">
           <Globe className="h-3 w-3 text-muted-foreground" />
           web
         </Badge>
@@ -396,29 +396,29 @@ export function PlaybooksView() {
 
         {/* Capability summary pills */}
         {playbookCapabilities && (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-            <Badge variant="outline" className="font-mono text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
+            <Badge variant="outline" className="text-2xs">
               {playbookCapabilities.llm_configured
                 ? `LLM: ${playbookCapabilities.llm_model}${playbookCapabilities.llm_vision ? " · Vision" : ""}`
                 : "Backend: Hespa Bot"}
             </Badge>
             {playbookCapabilities.yt_dlp && (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <Badge variant="outline" className="text-2xs">
                 yt-dlp
               </Badge>
             )}
             {playbookCapabilities.ffmpeg && (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <Badge variant="outline" className="text-2xs">
                 ffmpeg
               </Badge>
             )}
             {playbookCapabilities.whisper_cli && (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <Badge variant="outline" className="text-2xs">
                 voice
               </Badge>
             )}
             {playbookCapabilities.pdftotext && (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <Badge variant="outline" className="text-2xs">
                 pdf
               </Badge>
             )}
@@ -438,13 +438,13 @@ export function PlaybooksView() {
         >
           <span className="flex min-w-0 items-center gap-2 truncate">
             {activeProgress.stage !== "error" && (
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-signal" />
             )}
-            <span className="font-mono uppercase text-[11px] text-muted-foreground">
+            <span className="font-mono uppercase text-2xs text-muted-foreground">
               {activeProgress.stage}
             </span>
             {activeProgress.chapter_total > 0 && (
-              <span className="font-mono text-[11px] tabular-nums">
+              <span className="text-2xs tabular-nums">
                 {activeProgress.chapter_current}/{activeProgress.chapter_total}
               </span>
             )}
@@ -540,7 +540,7 @@ export function PlaybooksView() {
                       setObsFilter(tag);
                       setTab("observations");
                     }}
-                    className="rounded-md border border-border bg-secondary/60 px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                    className="rounded-md border border-border bg-secondary/60 px-2 py-0.5 font-mono text-2xs text-muted-foreground hover:text-foreground cursor-pointer"
                   >
                     #{tag} ({count})
                   </button>
@@ -592,7 +592,7 @@ export function PlaybooksView() {
                     className="flex flex-col items-start gap-1 rounded-lg border border-border bg-card p-4 text-left transition-colors hover:bg-accent/50 cursor-pointer"
                   >
                     <span className="text-sm font-medium text-foreground">{g.title}</span>
-                    <span className="font-mono text-[11px] text-muted-foreground">{g.rel_path}</span>
+                    <span className="font-mono text-2xs text-muted-foreground">{g.rel_path}</span>
                   </button>
                 ))}
               </div>
@@ -645,12 +645,12 @@ export function PlaybooksView() {
                       <div className="flex items-center gap-1.5">
                         <SourceKindBadge kind={o.source_kind} />
                         {o.skill_level && (
-                          <Badge variant="outline" className="font-mono text-[11px]">
+                          <Badge variant="outline" className="text-2xs">
                             {o.skill_level}
                           </Badge>
                         )}
                         {o.duration && (
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="font-mono text-2xs text-muted-foreground">
                             {o.duration}
                           </span>
                         )}
@@ -661,7 +661,7 @@ export function PlaybooksView() {
                       {o.stack.length > 0 && (
                         <>
                           <span>·</span>
-                          <span className="font-mono text-[11px]">{o.stack.join(", ")}</span>
+                          <span className="text-2xs">{o.stack.join(", ")}</span>
                         </>
                       )}
                     </div>
@@ -670,7 +670,7 @@ export function PlaybooksView() {
                         {o.tags.slice(0, 8).map((t) => (
                           <span
                             key={t}
-                            className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                            className="rounded bg-secondary px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
                           >
                             {t}
                           </span>
@@ -685,9 +685,9 @@ export function PlaybooksView() {
         ) : tab === "search" ? (
           <div className="mx-auto max-w-4xl space-y-6">
             {/* Chapter-Level FTS5 BM25 Search */}
-            <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+            <div className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-xs">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                <h3 className="text-sm font-semibold text-foreground">
                   Instant Chapter FTS5 BM25 Search
                 </h3>
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -741,7 +741,7 @@ export function PlaybooksView() {
                           >
                             {h.title}
                           </button>
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="font-mono text-2xs text-muted-foreground">
                             {h.rel_path}
                             {h.time_range ? ` · ${h.time_range}` : ""}
                           </span>
@@ -755,8 +755,8 @@ export function PlaybooksView() {
             </div>
 
             {/* Grounded Expert Consult */}
-            <div className="space-y-3 rounded-xl border border-border bg-card p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-xs">
+              <h3 className="text-sm font-semibold text-foreground">
                 Ask Playbook (Grounded Consult with Citations)
               </h3>
               <div className="flex gap-2">
@@ -795,7 +795,7 @@ export function PlaybooksView() {
                           key={`${c.rel_path}-${i}`}
                           type="button"
                           onClick={() => openDoc(c.rel_path)}
-                          className="rounded border border-border bg-secondary px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                          className="rounded border border-border bg-secondary px-2 py-0.5 font-mono text-2xs text-muted-foreground hover:text-foreground cursor-pointer"
                         >
                           {c.title}
                         </button>
@@ -810,9 +810,9 @@ export function PlaybooksView() {
           /* Ingest & Queue Tab */
           <div className="mx-auto max-w-4xl space-y-6">
             {/* Multi-Media Source Ingest */}
-            <div className="space-y-4 rounded-xl border border-border bg-card p-4">
+            <div className="space-y-4 rounded-xl border border-border bg-card p-4 shadow-xs">
               <div>
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                <h3 className="text-sm font-semibold text-foreground">
                   Multi-Media & Multi-Source Ingest
                 </h3>
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -939,9 +939,9 @@ export function PlaybooksView() {
             </div>
 
             {/* Batch Queue */}
-            <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+            <div className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-xs">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                <h3 className="text-sm font-semibold text-foreground">
                   Batch Queue ({pendingQueue.length} pending)
                 </h3>
                 <Button
@@ -980,8 +980,8 @@ export function PlaybooksView() {
             </div>
 
             {/* Direct Self-Learning Note / Contribution */}
-            <div className="space-y-3 rounded-xl border border-border bg-card p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-xs">
+              <h3 className="text-sm font-semibold text-foreground">
                 Quick Craft Note / Direct Contribution
               </h3>
               <Input

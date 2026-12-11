@@ -108,7 +108,7 @@ function CopyCommand({ command }: { command: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex items-stretch overflow-hidden rounded-md border border-border bg-background">
-      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap px-3 py-2 font-mono text-[12px] text-foreground">
+      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap px-3 py-2 font-mono text-xs text-foreground">
         {command}
       </code>
       <button
@@ -138,11 +138,11 @@ function PhaseDot({ st }: { st: UpdateStatus }) {
       className={cn(
         "h-1.5 w-1.5 shrink-0 rounded-full",
         st.phase === "error"
-          ? "bg-amber-500"
+          ? "bg-warning"
           : st.phase === "available" || st.phase === "ready"
-            ? "bg-sky-500"
+            ? "bg-signal"
             : st.phase === "up_to_date"
-              ? "bg-emerald-500"
+              ? "bg-success"
               : "bg-muted-foreground/50"
       )}
     />
@@ -171,13 +171,13 @@ export function UpdateIndicator() {
       title={title}
       aria-label={title}
       className={cn(
-        "inline-flex h-8 min-w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-2 text-[11px] font-medium transition-colors sm:h-7 sm:min-w-7 sm:px-2.5",
+        "inline-flex h-8 min-w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-2 text-2xs font-medium transition-colors sm:h-7 sm:min-w-7 sm:px-2.5",
         kind === "update" &&
-          "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/15 dark:text-sky-300",
+          "border-signal/30 bg-signal-soft text-signal hover:bg-signal-soft ",
         kind === "busy" &&
           "border-border bg-secondary/60 text-muted-foreground hover:text-foreground",
         kind === "error" &&
-          "border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/15 dark:text-amber-400"
+          "border-warning/30 bg-warning-soft text-warning hover:bg-warning-soft "
       )}
     >
       {kind === "busy" ? (
@@ -255,14 +255,14 @@ export function UpdatesDialog() {
           <>
             <div className="divide-y divide-border rounded-lg border border-border bg-secondary/30">
               <InfoRow label="Installed">
-                <span className="font-mono tabular-nums">{displayVersion(st.current_version)}</span>
+                <span className="tabular-nums">{displayVersion(st.current_version)}</span>
               </InfoRow>
               <InfoRow label="Latest">
-                <span className="font-mono tabular-nums">
+                <span className="tabular-nums">
                   {st.latest_version ? displayVersion(st.latest_version) : "—"}
                 </span>
                 {newer && (
-                  <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                  <span className="rounded border border-signal/30 bg-signal-soft px-1 text-2xs font-medium text-signal">
                     new
                   </span>
                 )}
@@ -282,7 +282,7 @@ export function UpdatesDialog() {
             </div>
 
             {st.phase === "error" && st.error && (
-              <div className="flex gap-2 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+              <div className="flex gap-2 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2.5 text-xs text-warning">
                 <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
                 <span className="min-w-0 break-words">{st.error}</span>
               </div>
@@ -323,8 +323,8 @@ export function UpdatesDialog() {
               )}
             >
               <span className="flex flex-col gap-0.5">
-                <span className="text-[13px] font-medium text-foreground">Automatic updates</span>
-                <span className="text-[11.5px] leading-snug text-muted-foreground">
+                <span className="text-sm font-medium text-foreground">Automatic updates</span>
+                <span className="text-2xs leading-snug text-muted-foreground">
                   {st.can_self_update
                     ? "Download new releases in the background and install them while no agent is running."
                     : "Unavailable for this install method."}
@@ -401,7 +401,7 @@ export function WhatsNewDialog() {
             <Sparkles className="h-4 w-4 text-muted-foreground" />
             Hespa updated
           </DialogTitle>
-          <DialogDescription className="font-mono tabular-nums">
+          <DialogDescription className="tabular-nums">
             {ju ? `${displayVersion(ju.from_version)} → ${displayVersion(ju.to_version)}` : ""}
           </DialogDescription>
         </DialogHeader>
@@ -450,12 +450,12 @@ export function UpdateReloadNotice() {
     <div
       role="status"
       aria-live="polite"
-      className="flex items-center gap-2.5 rounded-lg border border-sky-500/35 bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg"
+      className="flex items-center gap-2.5 rounded-lg border border-signal/30 bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg"
     >
-      <CircleArrowUp className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+      <CircleArrowUp className="h-3.5 w-3.5 shrink-0 text-signal" />
       <span className="flex-1">
         {daemonDowngraded ? "Hespa now runs" : "Hespa was updated to"}{" "}
-        <span className="font-mono tabular-nums">{displayVersion(daemonUpdatedTo)}</span>
+        <span className="tabular-nums">{displayVersion(daemonUpdatedTo)}</span>
       </span>
       <Button variant="default" size="xs" onClick={reloadForUpdate}>
         <RotateCw className="h-3 w-3" />
@@ -481,8 +481,8 @@ export function UpdateFooter() {
   let status: ReactNode = null;
   if (kind === "update") {
     status = (
-      <span className="flex items-center gap-1 text-sky-700 dark:text-sky-300">
-        <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+      <span className="flex items-center gap-1.5 font-medium text-signal">
+        <span className="h-1.5 w-1.5 rounded-full bg-signal" />
         {displayVersion(st?.latest_version)} available
       </span>
     );
@@ -494,9 +494,9 @@ export function UpdateFooter() {
       </span>
     );
   } else if (kind === "error") {
-    status = <span className="text-amber-700 dark:text-amber-400">Update failed</span>;
+    status = <span className="text-warning">Update failed</span>;
   } else if (st?.phase === "up_to_date") {
-    status = <span>Up to date</span>;
+    status = null;
   }
 
   return (
@@ -504,10 +504,10 @@ export function UpdateFooter() {
       type="button"
       onClick={() => setUpdatesOpen(true)}
       title="Updates"
-      className="flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 border-t border-sidebar-border px-3.5 py-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
+      className="flex h-8 max-w-full cursor-pointer items-center gap-2 rounded-md px-2 text-2xs text-subtle-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground lg:h-7"
     >
-      <span className="font-mono tabular-nums">Hespa {version}</span>
-      {status}
+      {status ?? <span className="tabular-nums">{version}</span>}
+      {status && <span className="sr-only">Hespa {version}</span>}
     </button>
   );
 }

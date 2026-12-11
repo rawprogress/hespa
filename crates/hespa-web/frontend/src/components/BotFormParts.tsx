@@ -80,7 +80,7 @@ export function PermissionModeField({
           </option>
         ))}
       </NativeSelect>
-      <p className="text-[11.5px] leading-snug text-muted-foreground" data-testid="permission-description">
+      <p className="text-2xs leading-snug text-muted-foreground" data-testid="permission-description">
         {info.description}
       </p>
     </div>
@@ -101,14 +101,14 @@ export function CommandChip({ command }: { command: string }) {
   };
   return (
     <span className="mt-1 flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-2 py-1">
-      <code className="truncate font-mono text-[11px] text-foreground select-all">{command}</code>
+      <code className="truncate font-mono text-2xs text-foreground select-all">{command}</code>
       <button
         type="button"
         onClick={copy}
-        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-accent hover:text-foreground"
         title="Copy command"
       >
-        {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+        {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
         {copied ? "Copied" : "Copy"}
       </button>
     </span>
@@ -136,7 +136,7 @@ export function EngineReadinessNote({
   if (readiness === "ready") {
     return (
       <div
-        className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs text-emerald-600 dark:text-emerald-400"
+        className="flex items-center gap-2 rounded-lg border border-success/30 bg-success-soft px-2.5 py-1.5 text-xs text-success"
         data-testid="engine-readiness"
         data-readiness="ready"
       >
@@ -153,7 +153,7 @@ export function EngineReadinessNote({
       className={
         missing
           ? "flex items-start gap-2 rounded-lg border border-destructive/35 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
-          : "flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-600 dark:text-amber-400"
+          : "flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-soft px-2.5 py-1.5 text-xs text-warning"
       }
       data-testid="engine-readiness"
       data-readiness={readiness}

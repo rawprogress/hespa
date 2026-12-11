@@ -1,20 +1,25 @@
 import { ConfigIssuesIndicator } from "@/components/ConfigIssuesDialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { BotAvatar } from "@/components/BotAvatar";
 import { HespaMark } from "@/components/HespaMark";
+import { PanelTrigger } from "@/components/shell/EdgePanels";
+import { RollingNumber } from "@/components/motion/RollingNumber";
 import {
   BarChart3,
-  Box,
+  BellDot,
+  ChevronDown,
   CircleArrowUp,
   Smartphone,
   FileDiff,
   GitBranch,
   GitFork,
   GitMerge,
+  Hash,
   History,
   Inbox,
-  Menu,
-  MessageSquare,
   MoreHorizontal,
+  PanelLeft,
+  PanelRight,
   RadioTower,
   Repeat,
   Search,
@@ -25,33 +30,68 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UpdateIndicator } from "@/components/UpdateUI";
 import { channelSummary } from "@/lib/channels";
-import { compactTokenCount, contextPercent } from "@/lib/format";
+import { missionTotal, useCockpit } from "@/lib/cockpit";
+import { useChangeDirection } from "@/lib/motion";
+import { usePanels } from "@/lib/panels";
 import { engineUtilization } from "@/lib/quota";
+import { isMacPlatform } from "@/lib/shortcuts";
 import { useHespa } from "@/lib/store";
-import type { ActiveView } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER, MENU_LABEL, MENU_SEPARATOR } from "@/components/ui/menu";
 
-const VIEW_TITLES: Record<ActiveView, string> = {
-  chat: "Chat",
-  kanban: "Kanban Board",
-  playbooks: "AI Playbooks",
-  memory: "Cognitive Memory",
-  jobs: "Routines & Jobs",
-  hooks: "Event Hooks & Webhooks",
-  library: "Skills & MCP Library",
-  knowledge: "Shared Knowledge Docs",
-  audit: "Live Audit Trail",
-  quota: "Quota & Spend",
-  needs_you: "Needs You",
-  mission_control: "Mission Control",
-};
+/** Live counts next to the switcher: what waits on you and what is running. */
+function CockpitPills() {
+  const { activeView, setActiveView, sessionsByBot } = useHespa();
+  const { needsYou, mission } = useCockpit();
+  const waiting = needsYou?.items.length ?? 0;
+  const urgent = needsYou?.items.filter((i) => i.urgency === "high").length ?? 0;
+  const running =
+    activeView === "mission_control" && mission
+      ? missionTotal(mission)
+      : Object.values(sessionsByBot)
+          .flat()
+          .filter((s) => s.status === "running" || s.status === "waiting_permission").length;
+  const waitingChange = useChangeDirection(waiting);
+  const PILL =
+    "hespa-press hespa-pop relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium tabular-nums cursor-pointer";
+  return (
+    <>
+      {waiting > 0 && (
+        <button
+          type="button"
+          onClick={() => setActiveView("needs_you")}
+          title={`${waiting} waiting${urgent > 0 ? ` · ${urgent} blocking an agent` : ""}`}
+          className={cn(
+            PILL,
+            urgent > 0 ? "bg-warning-soft text-warning hover:bg-warning-soft/80" : "bg-muted text-foreground hover:bg-accent"
+          )}
+        >
+          {waitingChange.dir === "up" && <span key={waitingChange.key} aria-hidden className="hespa-ping-ring" />}
+          <BellDot aria-hidden className="h-3.5 w-3.5" />
+          <RollingNumber value={waiting} />
+          <span className="hidden @3xl:inline"> need you</span>
+          <span className="sr-only @3xl:hidden"> need you</span>
+        </button>
+      )}
+      {running > 0 && (
+        <button
+          type="button"
+          onClick={() => setActiveView("mission_control")}
+          title="Mission Control: everything running right now"
+          className={cn(PILL, "hidden bg-signal-soft text-signal hover:bg-signal-soft/80 @xl:inline-flex")}
+        >
+          <span aria-hidden className="hespa-live-dot h-1.5 w-1.5 rounded-full bg-current" />
+          <RollingNumber value={running} /> running
+        </button>
+      )}
+    </>
+  );
+}
 
 export function Topbar() {
   const {
     connected,
-    activeView,
     setActiveView,
-    setMobileSidebarOpen,
     setPaletteOpen,
     setInboxOpen,
     setSearchOpen,
@@ -66,13 +106,11 @@ export function Topbar() {
     activeRemote,
     remoteSessionsByBot,
     selectRemoteBot,
-    sessionModel,
     rateLimit,
     quotaStats,
     postfach,
     proposals,
     pairingCodes,
-    botSandboxes,
     sendFrame,
     openRewindModal,
     openThreadModal,
@@ -83,11 +121,12 @@ export function Topbar() {
     channelStatuses,
     setChannelsOpen,
   } = useHespa();
+  const panels = usePanels();
+  const mac = isMacPlatform();
   const channelCounts = channelSummary(channelStatuses);
   const channelInfo = channelCounts.configured > 0 ? channelCounts : null;
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
-  const activeSandbox = activeBot ? botSandboxes[activeBot.id] || null : null;
   const activeSession =
     activeBot && activeSessionId
       ? (sessionsByBot[activeBot.id] || []).find((s) => s.id === activeSessionId) || null
@@ -110,14 +149,13 @@ export function Topbar() {
   } else if (utilPct == null && typeof quotaStats?.utilization_pct === "number") {
     utilPct = quotaStats.utilization_pct;
   }
-  const ctxPct = contextPercent(activeSession?.context);
   const cost = typeof quotaStats?.total_cost_usd === "number" ? quotaStats.total_cost_usd : null;
   const quotaParts: string[] = [];
   if (utilPct != null) quotaParts.push(`${Math.round(utilPct)}%`);
   if (cost != null && cost > 0) quotaParts.push(`$${cost.toFixed(2)}`);
 
-  const isLocalSession =
-    activeView === "chat" && !activeRoom && !activeRemote && Boolean(activeSession);
+  // Session actions in the phone menu act on the chat, which stays in the middle.
+  const isLocalSession = !activeRoom && !activeRemote && Boolean(activeSession);
 
   const requestDiscardWorktree = () => {
     if (!activeSession) return;
@@ -138,76 +176,36 @@ export function Topbar() {
     });
   };
 
-  const requestDeleteRoom = () => {
-    if (!activeRoom) return;
-    const rid = activeRoom.id;
-    const name = activeRoom.name;
-    confirmAction({
-      title: `Delete War-Room #${name}`,
-      description: `Remove War-Room "#${name}" and its conversation history?`,
-      confirmLabel: "Delete Room",
-      destructive: true,
-      onConfirm: () => {
-        sendFrame({ type: "delete_room", room_id: rid });
-      },
-    });
-  };
+  const ICON_BTN = "min-h-10 min-w-10 md:min-h-0 md:min-w-0";
+  const openNav = () => panels.open("left", "sticky");
 
   return (
-    <header className="safe-top flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background/95 pl-[max(0.625rem,env(safe-area-inset-left))] pr-[max(0.625rem,env(safe-area-inset-right))] backdrop-blur-xs sm:px-3">
-      {/* Left: Hamburger + Breadcrumb */}
-      <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => setMobileSidebarOpen(true)}
-          aria-label="Open navigation"
-          className="min-h-10 min-w-10 lg:hidden"
-        >
-          <Menu className="h-4 w-4" />
-        </Button>
+    <header className="@container safe-top relative flex min-h-12 shrink-0 items-center justify-between gap-2 bg-background pl-[max(0.375rem,env(safe-area-inset-left))] pr-[max(0.375rem,env(safe-area-inset-right))] sm:px-2.5">
+      {/* Left: navigation panel + where you are (opens the navigation too) */}
+      <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
+        <PanelTrigger side="left" label="Navigation">
+          <PanelLeft className="h-[18px] w-[18px] md:h-4 md:w-4" />
+        </PanelTrigger>
 
-        {activeView !== "chat" ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => setActiveView("chat")}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <MessageSquare className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Chat</span>
-            </Button>
-            <span className="text-muted-foreground/50">/</span>
-            <h1 className="truncate text-[13.5px] font-semibold tracking-tight text-foreground">
-              {VIEW_TITLES[activeView]}
-            </h1>
-          </div>
-        ) : activeRoom ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-[13.5px] font-semibold text-foreground">
-              # {activeRoom.name}
+        {activeRoom ? (
+          <button
+            type="button"
+            onClick={openNav}
+            className="hespa-press flex h-8 min-w-0 items-center gap-1.5 rounded-full px-2.5 text-sm hover:bg-accent cursor-pointer"
+          >
+            <Hash aria-hidden className="h-4 w-4 shrink-0 text-subtle-foreground" />
+            <span className="truncate font-semibold text-foreground">{activeRoom.name}</span>
+            <span className="hidden text-xs text-subtle-foreground sm:inline">
+              {activeRoom.bot_ids.length} bots
             </span>
-            <div className="hidden items-center gap-1 sm:flex">
-              {activeRoom.bot_ids.map((bid) => {
-                const name = bots.find((b) => b.id === bid)?.name || "bot";
-                return (
-                  <Badge key={bid} variant="secondary">
-                    @{name}
-                  </Badge>
-                );
-              })}
-            </div>
-          </div>
+          </button>
         ) : activeRemote ? (
-          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 text-sm sm:gap-2">
             <Badge variant="info">{activeRemote.hostName}</Badge>
-            <span className="truncate text-[13.5px] font-semibold text-foreground">
-              {activeRemote.botName}
-            </span>
+            <span className="truncate font-semibold text-foreground">{activeRemote.botName}</span>
             {remoteThreads.length > 0 ? (
               <>
-                <span className="text-muted-foreground/50">/</span>
+                <span aria-hidden className="text-subtle-foreground">/</span>
                 <select
                   aria-label="Remote thread"
                   value={activeRemote.sessionId || ""}
@@ -223,7 +221,7 @@ export function Topbar() {
                       );
                     }
                   }}
-                  className="h-7 max-w-[160px] truncate rounded-md border border-border bg-secondary px-2 text-xs text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="h-7 max-w-[160px] truncate rounded-md border border-border bg-background px-2 text-xs text-foreground cursor-pointer"
                 >
                   {remoteThreads.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -234,223 +232,94 @@ export function Topbar() {
               </>
             ) : activeRemote.sessionTitle ? (
               <>
-                <span className="text-muted-foreground/50">/</span>
-                <span className="truncate text-[13px] text-muted-foreground">
-                  {activeRemote.sessionTitle}
-                </span>
+                <span aria-hidden className="text-subtle-foreground">/</span>
+                <span className="truncate text-muted-foreground">{activeRemote.sessionTitle}</span>
               </>
             ) : null}
           </div>
         ) : activeBot && activeSession ? (
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-[13.5px] font-semibold text-foreground">
+          <button
+            type="button"
+            onClick={openNav}
+            title="Switch bot or thread"
+            className="hespa-press flex h-8 min-w-0 items-center gap-2 rounded-full pl-1 pr-2 text-sm hover:bg-accent cursor-pointer"
+          >
+            <BotAvatar
+              name={activeBot.name}
+              status={
+                activeSession.status === "waiting_permission"
+                  ? "waiting"
+                  : activeSession.status === "running"
+                    ? "running"
+                    : null
+              }
+              className="h-6 w-6"
+            />
+            <span className="hidden shrink-0 truncate text-muted-foreground @lg:inline" translate="no">
               {activeBot.name}
             </span>
-            <span className="text-muted-foreground/50">/</span>
-            <span className="truncate text-[13px] text-muted-foreground">
+            <span aria-hidden className="hidden text-subtle-foreground @lg:inline">/</span>
+            <span className="truncate font-medium text-foreground">
               {activeSession.title || (activeSession.kind === "main" ? "Main" : "Thread")}
             </span>
             {activeSession.worktree_path && (
-              <Badge variant="info" title={activeSession.worktree_path} className="ml-1 hidden xs:inline-flex sm:inline-flex">
-                <GitBranch className="h-3 w-3" />
-                worktree
-              </Badge>
+              <GitBranch aria-label="Worktree" className="h-3.5 w-3.5 shrink-0 text-subtle-foreground" />
             )}
-            {activeSandbox && activeSandbox.mode !== "off" && (
-              <Badge
-                variant="secondary"
-                title={`Container sandbox: ${activeSandbox.mode}${activeSandbox.image ? ` (${activeSandbox.image})` : ""}${activeSandbox.network_none ? " · --network none" : ""}`}
-                className="ml-1 border-border bg-secondary text-foreground"
-              >
-                <Box className="h-3 w-3 text-muted-foreground" />
-                {activeSandbox.mode}
-                {activeSandbox.network_none ? " · net:off" : ""}
-              </Badge>
-            )}
-          </div>
+            <ChevronDown aria-hidden className="h-3.5 w-3.5 shrink-0 text-subtle-foreground" />
+          </button>
         ) : (
-          <span className="flex items-center gap-2 text-[13.5px] font-semibold text-foreground">
-            <HespaMark className="h-5 w-5 lg:hidden" />
+          <span className="flex items-center gap-2 pl-1 text-sm font-semibold text-foreground">
+            <HespaMark className="h-5 w-5" />
             Hespa
           </span>
         )}
       </div>
 
-      {/* Right: Context Actions + Telemetry */}
-      <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-        {isLocalSession && activeSession?.worktree_path && (
-          <div className="hidden items-center gap-0.5 rounded-md border border-border bg-secondary/50 p-0.5 md:inline-flex">
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => openDiffReview(activeSession.id)}
-            >
-              Review Diff
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() =>
-                sendFrame({
-                  type: "worktree_action",
-                  session_id: activeSession.id,
-                  action: "rebase_merge",
-                })
-              }
-            >
-              Rebase & Merge
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              className="hover:text-destructive"
-              onClick={requestDiscardWorktree}
-            >
-              Discard
-            </Button>
-          </div>
-        )}
+      {/* Right: live counts, search, status, the session panel */}
+      <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+        <CockpitPills />
 
-        {isLocalSession && (
-          <>
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={openRewindModal}
-              title="Checkpoints & Rewind"
-              className="hidden sm:inline-flex"
-            >
-              <History className="h-3.5 w-3.5" />
-              Rewind
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => openThreadModal("fork", false)}
-              title="Fork active session"
-              className="hidden sm:inline-flex"
-            >
-              <GitFork className="h-3.5 w-3.5" />
-              Fork
-            </Button>
-          </>
-        )}
-
-        {activeView === "chat" && activeRoom && (
-          <Button
-            variant="ghost"
-            size="xs"
-            className="min-h-10 min-w-10 hover:text-destructive sm:min-h-0 sm:min-w-0"
-            onClick={requestDeleteRoom}
-            title="Delete War-Room"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Delete</span>
-          </Button>
-        )}
-
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => setSearchOpen(true)}
-          title="Search Transcript History (/search)"
-          aria-label="Search transcript history"
-          className="hidden md:inline-flex"
+        <button
+          type="button"
+          onClick={() => setPaletteOpen(true)}
+          className="hespa-press hidden h-8 items-center gap-2 rounded-lg px-2.5 text-sm text-subtle-foreground hover:bg-accent hover:text-foreground cursor-pointer md:inline-flex"
         >
-          <Search className="h-3.5 w-3.5" />
-        </Button>
-
-        {sessionModel && activeView === "chat" && (
-          <Badge variant="outline" className="hidden px-2 py-1 text-[11px] md:inline-flex">
-            {sessionModel}
-          </Badge>
-        )}
-
-        {activeView === "chat" && ctxPct != null && activeSession?.context && (
-          <span
-            title={`Context window: ${compactTokenCount(activeSession.context.used_tokens)} of ${compactTokenCount(activeSession.context.window_tokens)} tokens used`}
-            aria-label={`Context window ${ctxPct}% used`}
-            className={cn(
-              "hidden items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[11px] tabular-nums md:inline-flex",
-              ctxPct >= 85
-                ? "border-destructive/40 bg-destructive/10 text-destructive"
-                : ctxPct >= 60
-                  ? "border-amber-500/40 bg-amber-500/10 text-amber-500"
-                  : "border-border bg-secondary/50 text-muted-foreground"
-            )}
-          >
-            <span className="relative h-1 w-8 overflow-hidden rounded-full bg-border">
-              <span
-                className="absolute inset-y-0 left-0 rounded-full bg-current"
-                style={{ width: `${ctxPct}%` }}
-              />
-            </span>
-            ctx {ctxPct}%
-          </span>
-        )}
-
-        {quotaParts.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setActiveView("quota")}
-            title="Open Quota & Spend"
-            className={cn(
-              "hidden items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] tabular-nums transition-colors cursor-pointer md:inline-flex",
-              utilPct != null && utilPct >= 90
-                ? "border-destructive/40 bg-destructive/10 text-destructive"
-                : utilPct != null && utilPct >= 75
-                  ? "border-amber-500/40 bg-amber-500/10 text-amber-500"
-                  : "border-border bg-secondary/50 text-muted-foreground hover:text-foreground"
-            )}
-          >
-            {quotaParts.join(" · ")}
-          </button>
-        )}
+          <Search aria-hidden className="h-4 w-4" />
+          <span className="hidden @4xl:inline">Search</span>
+          <kbd className="hidden items-center rounded-[4px] border border-border px-1 text-2xs text-subtle-foreground @4xl:inline-flex">
+            {mac ? "⌘K" : "Ctrl K"}
+          </kbd>
+          <span className="sr-only @4xl:hidden">Command palette</span>
+        </button>
 
         <ConfigIssuesIndicator />
         <UpdateIndicator />
 
-        <span
-          title="WebSocket connection status"
-          className="inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary/50 px-2 py-1 font-mono text-[11px] text-muted-foreground sm:px-2.5"
-        >
+        {!connected && (
           <span
-            className={cn(
-              "h-1.5 w-1.5 rounded-full",
-              connected ? "bg-emerald-500" : "bg-amber-500 animate-pulse"
-            )}
-          />
-          <span className="hidden sm:inline">{connected ? "live" : "connecting"}</span>
-        </span>
+            role="status"
+            title="Reconnecting to the Hespa daemon"
+            className="inline-flex h-7 items-center gap-1.5 rounded-full bg-warning-soft px-2.5 text-xs font-medium text-warning"
+          >
+            <span className="hespa-live-dot h-1.5 w-1.5 rounded-full bg-current" />
+            <span className="hidden sm:inline">Connecting…</span>
+          </span>
+        )}
 
-        {/* Mobile Overflow Menu (exposes Worktree, Rewind, Fork, Goal, Loop, Search, Quota) */}
+        {/* Mobile overflow menu (worktree, rewind, fork, goal, loop, search, quota, settings) */}
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Session actions"
-              className="min-h-10 min-w-10 md:hidden"
-            >
-              <MoreHorizontal className="h-4 w-4" />
+            <Button variant="ghost" size="icon" aria-label="Session actions" className={cn(ICON_BTN, "md:hidden")}>
+              <MoreHorizontal className="h-[18px] w-[18px]" />
             </Button>
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
-            <DropdownMenu.Content
-              align="end"
-              sideOffset={6}
-              className="z-50 min-w-[210px] rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl"
-            >
+            <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={8} className={cn(MENU_CONTENT, "min-w-[232px]")}>
               {isLocalSession && activeSession?.worktree_path && (
                 <>
-                  <DropdownMenu.Label className="px-2 py-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
-                    Worktree
-                  </DropdownMenu.Label>
-                  <DropdownMenu.Item
-                    onSelect={() => openDiffReview(activeSession.id)}
-                    className="flex min-h-9 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
-                  >
-                    <FileDiff className="h-3.5 w-3.5 text-muted-foreground" />
+                  <DropdownMenu.Label className={MENU_LABEL}>Worktree</DropdownMenu.Label>
+                  <DropdownMenu.Item onSelect={() => openDiffReview(activeSession.id)} className={MENU_ITEM}>
+                    <FileDiff />
                     Review Diff & PR
                   </DropdownMenu.Item>
                   <DropdownMenu.Item
@@ -461,96 +330,63 @@ export function Topbar() {
                         action: "rebase_merge",
                       })
                     }
-                    className="flex min-h-9 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
+                    className={MENU_ITEM}
                   >
-                    <GitMerge className="h-3.5 w-3.5 text-muted-foreground" />
+                    <GitMerge />
                     Rebase & Merge
                   </DropdownMenu.Item>
-                  <DropdownMenu.Item
-                    onSelect={requestDiscardWorktree}
-                    className="flex min-h-9 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-destructive outline-none hover:bg-destructive/10 cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
+                  <DropdownMenu.Item onSelect={requestDiscardWorktree} className={MENU_ITEM_DANGER}>
+                    <Trash2 />
                     Discard Worktree
                   </DropdownMenu.Item>
-                  <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                  <DropdownMenu.Separator className={MENU_SEPARATOR} />
                 </>
               )}
 
               {isLocalSession && (
                 <>
-                  <DropdownMenu.Item
-                    onSelect={openRewindModal}
-                    className="flex min-h-9 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
-                  >
-                    <History className="h-3.5 w-3.5 text-muted-foreground" />
+                  <DropdownMenu.Item onSelect={openRewindModal} className={MENU_ITEM}>
+                    <History />
                     Checkpoints & Rewind
                   </DropdownMenu.Item>
-                  <DropdownMenu.Item
-                    onSelect={() => openThreadModal("fork", false)}
-                    className="flex min-h-9 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
-                  >
-                    <GitFork className="h-3.5 w-3.5 text-muted-foreground" />
+                  <DropdownMenu.Item onSelect={() => openThreadModal("fork", false)} className={MENU_ITEM}>
+                    <GitFork />
                     Fork Session
                   </DropdownMenu.Item>
-                  <DropdownMenu.Item
-                    onSelect={() => setGoalModalOpen(true)}
-                    className="flex min-h-9 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
-                  >
-                    <Target className="h-3.5 w-3.5 text-muted-foreground" />
+                  <DropdownMenu.Item onSelect={() => setGoalModalOpen(true)} className={MENU_ITEM}>
+                    <Target />
                     Configure /goal
                   </DropdownMenu.Item>
-                  <DropdownMenu.Item
-                    onSelect={() => setLoopModalOpen(true)}
-                    className="flex min-h-9 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
-                  >
-                    <Repeat className="h-3.5 w-3.5 text-muted-foreground" />
+                  <DropdownMenu.Item onSelect={() => setLoopModalOpen(true)} className={MENU_ITEM}>
+                    <Repeat />
                     Configure /loop
                   </DropdownMenu.Item>
-                  <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                  <DropdownMenu.Separator className={MENU_SEPARATOR} />
                 </>
               )}
 
-              <DropdownMenu.Item
-                onSelect={() => setSearchOpen(true)}
-                className="flex min-h-9 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
-              >
-                <Search className="h-3.5 w-3.5 text-muted-foreground" />
+              <DropdownMenu.Item onSelect={() => setSearchOpen(true)} className={MENU_ITEM}>
+                <Search />
                 Search Transcripts
               </DropdownMenu.Item>
-              <DropdownMenu.Item
-                onSelect={() => setActiveView("quota")}
-                className="flex min-h-9 items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
-              >
-                <span className="flex items-center gap-2">
-                  <BarChart3 className="h-3.5 w-3.5 text-muted-foreground" />
-                  Quota & Spend
-                </span>
+              <DropdownMenu.Item onSelect={() => setActiveView("quota")} className={MENU_ITEM}>
+                <BarChart3 />
+                <span className="flex-1">Quota & Spend</span>
                 {quotaParts.length > 0 && (
-                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                    {quotaParts.join(" · ")}
-                  </span>
+                  <span className="text-xs text-muted-foreground tabular-nums">{quotaParts.join(" · ")}</span>
                 )}
               </DropdownMenu.Item>
-              <DropdownMenu.Item
-                onSelect={() => remote.setDevicesOpen(true)}
-                className="flex min-h-9 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
-              >
-                <Smartphone className="h-3.5 w-3.5 text-muted-foreground" />
+              <DropdownMenu.Item onSelect={() => remote.setDevicesOpen(true)} className={MENU_ITEM}>
+                <Smartphone />
                 Devices &amp; Notifications
               </DropdownMenu.Item>
-              <DropdownMenu.Item
-                onSelect={() => setChannelsOpen(true)}
-                className="flex min-h-9 items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
-              >
-                <span className="flex items-center gap-2">
-                  <RadioTower className="h-3.5 w-3.5 text-muted-foreground" />
-                  Channels
-                </span>
+              <DropdownMenu.Item onSelect={() => setChannelsOpen(true)} className={MENU_ITEM}>
+                <RadioTower />
+                <span className="flex-1">Channels</span>
                 {channelInfo && (
                   <span
                     className={cn(
-                      "font-mono text-[11px] tabular-nums",
+                      "text-xs tabular-nums",
                       channelInfo.attention > 0 ? "text-destructive" : "text-muted-foreground"
                     )}
                   >
@@ -558,41 +394,42 @@ export function Topbar() {
                   </span>
                 )}
               </DropdownMenu.Item>
-              <DropdownMenu.Item
-                onSelect={() => setUpdatesOpen(true)}
-                className="flex min-h-9 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
-              >
-                <CircleArrowUp className="h-3.5 w-3.5 text-muted-foreground" />
+              <DropdownMenu.Item onSelect={() => setUpdatesOpen(true)} className={MENU_ITEM}>
+                <CircleArrowUp />
                 Updates
               </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
 
-        {/* Mobile quick palette & inbox */}
+        {/* Phones: palette + inbox within reach of the header */}
         <Button
           variant="ghost"
           size="icon"
           onClick={() => setPaletteOpen(true)}
           aria-label="Command palette"
-          className="min-h-10 min-w-10 lg:hidden"
+          className={cn(ICON_BTN, "md:hidden")}
         >
-          <Search className="h-4 w-4" />
+          <Search className="h-[18px] w-[18px]" />
         </Button>
         <Button
           variant="ghost"
           size="icon"
           onClick={() => setInboxOpen(true)}
           aria-label="Inbox"
-          className="relative min-h-10 min-w-10 lg:hidden"
+          className={cn(ICON_BTN, "relative md:hidden")}
         >
-          <Inbox className="h-4 w-4" />
+          <Inbox className="h-[18px] w-[18px]" />
           {unreadInbox > 0 && (
-            <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] font-semibold text-primary-foreground tabular-nums">
+            <span className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-signal px-1 text-[10px] font-semibold text-signal-foreground tabular-nums">
               {unreadInbox}
             </span>
           )}
         </Button>
+
+        <PanelTrigger side="right" label="Session panel">
+          <PanelRight className="h-[18px] w-[18px] md:h-4 md:w-4" />
+        </PanelTrigger>
       </div>
     </header>
   );

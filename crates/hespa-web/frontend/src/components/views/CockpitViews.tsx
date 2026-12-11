@@ -110,9 +110,9 @@ function ViewHeader({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
+    <div className="flex flex-wrap items-center justify-between gap-2 min-h-12 border-b border-border px-4 py-2 sm:px-6">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="font-mono text-xs text-muted-foreground tabular-nums">{summary}</span>
+        <span className="text-xs text-muted-foreground tabular-nums">{summary}</span>
         {children}
       </div>
       <Button variant="outline" size="sm" onClick={onRefresh} className={ACTION}>
@@ -144,9 +144,9 @@ function LoadingState() {
 
 function SectionHeading({ label, count }: { label: string; count: number }) {
   return (
-    <h2 className="flex items-center gap-2 px-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+    <h2 className="flex items-center gap-2 px-0.5 text-xs font-medium text-muted-foreground">
       {label}
-      <span className="font-mono tabular-nums text-muted-foreground/70">{count}</span>
+      <span className="tabular-nums text-muted-foreground/70">{count}</span>
     </h2>
   );
 }
@@ -211,7 +211,7 @@ export function NeedsYouView() {
         summary={
           <>
             {total} waiting
-            {urgent > 0 && <span className="text-amber-600 dark:text-amber-400"> · {urgent} urgent</span>}
+            {urgent > 0 && <span className="text-warning"> · {urgent} urgent</span>}
           </>
         }
         onRefresh={() => refreshNeedsYou(true)}
@@ -226,7 +226,7 @@ export function NeedsYouView() {
             <span
               className={cn(
                 "h-1.5 w-1.5 shrink-0 rounded-full",
-                h.connected ? "bg-emerald-500" : "bg-destructive"
+                h.connected ? "bg-success" : "bg-destructive"
               )}
             />
             <span className="truncate">{h.name}</span>
@@ -255,7 +255,7 @@ export function NeedsYouView() {
             ))
           )}
           {needsYou && needsYou.truncated > 0 && (
-            <p className="text-center text-[11px] text-muted-foreground">
+            <p className="text-center text-2xs text-muted-foreground">
               {needsYou.truncated} more {needsYou.truncated === 1 ? "item" : "items"} not shown
             </p>
           )}
@@ -284,7 +284,7 @@ function NeedsYouMeta({ item, now }: { item: NeedsYouItem; now: number }) {
       </span>
       {age && (
         <span
-          className="font-mono tabular-nums text-muted-foreground/80"
+          className="tabular-nums text-muted-foreground/80"
           title={`Waiting since ${formatDateTime(item.created_at)}`}
         >
           {age}
@@ -351,7 +351,7 @@ function NeedsYouRow({ item, now }: { item: NeedsYouItem; now: number }) {
     <article
       className={cn(
         "space-y-2 rounded-xl border bg-card p-3.5",
-        item.urgency === "high" ? "border-amber-500/40" : "border-border"
+        item.urgency === "high" ? "border-warning/30" : "border-border"
       )}
     >
       <NeedsYouMeta item={item} now={now} />
@@ -440,7 +440,7 @@ function NeedsYouActions({ item }: { item: NeedsYouItem }) {
             onChange={(e) => setReply(e.target.value)}
             aria-label="Reply"
             placeholder={plan ? "Feedback for the architect (re-plans)…" : "Reply to unblock…"}
-            className="h-9 min-w-0 flex-1 text-[13px] sm:h-8"
+            className="h-9 min-w-0 flex-1 text-sm sm:h-8"
           />
           <Button
             type="submit"
@@ -550,7 +550,7 @@ function ProgressBar({ percent, warn }: { percent: number; warn?: boolean }) {
       <span
         className={cn(
           "absolute inset-y-0 left-0 rounded-full",
-          warn ? "bg-amber-500" : "bg-foreground/60"
+          warn ? "bg-warning" : "bg-foreground/60"
         )}
         style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
       />
@@ -697,9 +697,9 @@ function TurnRow({ turn, now }: { turn: MissionTurn; now: number }) {
     <Row actions={<StopButton label="Interrupt" onClick={() => interrupt(turn.session_id)} />}>
       <div className="flex min-w-0 items-center gap-2">
         {waiting ? (
-          <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" title="Waiting for you" />
+          <span className="h-2 w-2 shrink-0 rounded-full bg-warning" title="Waiting for you" />
         ) : (
-          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-sky-400" />
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-signal" />
         )}
         <RowTitle onOpen={() => openSession(turn.session_id, turn.bot_id)}>
           {turn.bot_name}
@@ -710,11 +710,11 @@ function TurnRow({ turn, now }: { turn: MissionTurn; now: number }) {
         <Badge variant="outline">{shortEngine(turn.engine)}</Badge>
         {turn.origin && turn.origin !== "chat" && <Badge variant="secondary">{turn.origin}</Badge>}
         {waiting && <Badge variant="warning">waiting</Badge>}
-        <span className="font-mono tabular-nums" title="Runtime">
+        <span className="tabular-nums" title="Runtime">
           {runtime ?? "—"}
         </span>
         <Dot />
-        <span className="font-mono tabular-nums">
+        <span className="tabular-nums">
           {turn.tool_calls} {turn.tool_calls === 1 ? "tool call" : "tool calls"}
         </span>
         {turn.last_tool && (
@@ -729,7 +729,7 @@ function TurnRow({ turn, now }: { turn: MissionTurn; now: number }) {
         {pct !== null && (
           <span className="flex items-center gap-1.5" title="Context window">
             <ProgressBar percent={pct} warn={pct >= 80} />
-            <span className="font-mono tabular-nums">{pct}%</span>
+            <span className="tabular-nums">{pct}%</span>
           </span>
         )}
       </RowMeta>
@@ -793,13 +793,13 @@ function GoalRow({ goal }: { goal: MissionGoal }) {
         </span>
         <span className="flex items-center gap-1.5" title="Turns used">
           <ProgressBar percent={pct} warn={pct >= 80} />
-          <span className="font-mono tabular-nums">
+          <span className="tabular-nums">
             {g.turns_used}/{g.max_turns} turns
           </span>
         </span>
       </RowMeta>
       {g.last_gate_summary && (
-        <p className="line-clamp-2 font-mono text-[11px] text-muted-foreground/80">
+        <p className="line-clamp-2 font-mono text-2xs text-muted-foreground/80">
           {g.last_gate_summary}
         </p>
       )}
@@ -855,13 +855,13 @@ function LoopRow({ loop, now }: { loop: MissionLoop; now: number }) {
         <span className="truncate">
           {loop.bot_name} · {loop.session_title}
         </span>
-        <span className="font-mono tabular-nums">
+        <span className="tabular-nums">
           {l.ticks_fired}/{l.max_ticks} ticks
         </span>
         {!paused && nextIn && (
           <>
             <Dot />
-            <span className="font-mono tabular-nums" title={formatDateTime(l.next_run_at)}>
+            <span className="tabular-nums" title={formatDateTime(l.next_run_at)}>
               next in {nextIn}
             </span>
           </>
@@ -881,7 +881,7 @@ function JobRow({ job, now }: { job: MissionJobRun; now: number }) {
       <RowMeta>
         <span>{job.bot_name}</span>
         <Dot />
-        <span className="font-mono tabular-nums" title={`Started ${formatDateTime(job.started_at)}`}>
+        <span className="tabular-nums" title={`Started ${formatDateTime(job.started_at)}`}>
           {compactAge(now, job.started_at) ?? "—"}
         </span>
       </RowMeta>
@@ -983,7 +983,7 @@ function KanbanRow({ task, now }: { task: MissionKanbanTask; now: number }) {
         <Badge variant="outline">{task.board || "default"}</Badge>
         {task.bot_name && <span>{task.bot_name}</span>}
         <Dot />
-        <span className="font-mono tabular-nums" title={`Updated ${formatDateTime(task.updated_at)}`}>
+        <span className="tabular-nums" title={`Updated ${formatDateTime(task.updated_at)}`}>
           updated {compactAge(now, task.updated_at) ?? "—"} ago
         </span>
       </RowMeta>
@@ -1028,7 +1028,7 @@ function ShippingRow({ row, now }: { row: MissionShipping; now: number }) {
         )}
         <Dot />
         <span
-          className="font-mono tabular-nums"
+          className="tabular-nums"
           title={ship.checked_at ? `Checked ${formatDateTime(ship.checked_at)}` : undefined}
         >
           {ship.checked_at ? `checked ${compactAge(now, ship.checked_at) ?? "—"} ago` : "not checked yet"}
@@ -1063,7 +1063,7 @@ function BackgroundRow({ bg, now }: { bg: MissionBackgroundTask; now: number }) 
         {runtime && (
           <>
             <Dot />
-            <span className="font-mono tabular-nums">{runtime}</span>
+            <span className="tabular-nums">{runtime}</span>
           </>
         )}
       </RowMeta>

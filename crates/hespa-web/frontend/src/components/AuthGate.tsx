@@ -92,9 +92,9 @@ function SignInScreen({
         {(reason !== "required" || detail) && (
           <div
             role="alert"
-            className="mb-5 flex gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-[13px]"
+            className="mb-5 flex gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-sm"
           >
-            <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+            <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
             <div className="space-y-1">
               <p>{text.body}</p>
               {detail && <p className="text-muted-foreground">{detail}</p>}
@@ -102,10 +102,10 @@ function SignInScreen({
           </div>
         )}
 
-        <ol className="mb-5 space-y-2.5 text-[13px] leading-relaxed text-muted-foreground">
+        <ol className="mb-5 space-y-2.5 text-sm leading-relaxed text-muted-foreground">
           <li>
             <span className="font-medium text-foreground">1.</span> On the computer running Hespa,
-            run <code className="rounded bg-muted px-1 py-0.5 font-mono text-[12px] text-foreground">hespa pair</code>{" "}
+            run <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">hespa pair</code>{" "}
             — or open <span className="text-foreground">Devices &amp; notifications</span> in the
             TUI or in a signed-in browser.
           </li>

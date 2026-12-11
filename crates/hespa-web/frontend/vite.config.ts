@@ -6,6 +6,10 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 const outDir = path.resolve(__dirname, "../assets");
+
+/** Daemon the dev server proxies to (`HESPA_DEV_DAEMON=127.0.0.1:17666 pnpm dev` for a
+ * scratch daemon); defaults to the standard local port. */
+const devDaemon = process.env.HESPA_DEV_DAEMON || "127.0.0.1:7420";
 const chunksDir = path.join(outDir, "chunks");
 
 /** Radix UI primitives and the helpers they bundle (positioning, scroll lock, focus). */
@@ -73,14 +77,14 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/ws": {
-        target: "ws://127.0.0.1:7420",
+        target: `ws://${devDaemon}`,
         ws: true,
       },
-      "/upload": "http://127.0.0.1:7420",
-      "/deliverables": "http://127.0.0.1:7420",
-      "/attachments": "http://127.0.0.1:7420",
-      "/hooks": "http://127.0.0.1:7420",
-      "/manifest.webmanifest": "http://127.0.0.1:7420",
+      "/upload": `http://${devDaemon}`,
+      "/deliverables": `http://${devDaemon}`,
+      "/attachments": `http://${devDaemon}`,
+      "/hooks": `http://${devDaemon}`,
+      "/manifest.webmanifest": `http://${devDaemon}`,
     },
   },
 });

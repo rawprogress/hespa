@@ -1,6 +1,32 @@
 import { useEffect, useState } from "react";
 import { clsx, type ClassValue } from "clsx";
-import { twMerge } from "tailwind-merge";
+import { extendTailwindMerge } from "tailwind-merge";
+
+/** tailwind-merge that knows the design tokens added in `index.css` (`text-2xs` is a font
+ * size, `text-signal` / `bg-success-soft` … are colors), so `cn()` never drops them. */
+const twMerge = extendTailwindMerge({
+  extend: {
+    classGroups: {
+      "font-size": [{ text: ["2xs"] }],
+      shadow: [{ shadow: ["xs"] }],
+    },
+    theme: {
+      color: [
+        "signal",
+        "signal-foreground",
+        "signal-soft",
+        "success",
+        "success-soft",
+        "warning",
+        "warning-soft",
+        "danger",
+        "danger-soft",
+        "subtle-foreground",
+        "border-strong",
+      ],
+    },
+  },
+});
 
 export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));

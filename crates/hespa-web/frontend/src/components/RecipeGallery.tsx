@@ -57,23 +57,23 @@ export function RecipeList({
             <span className="min-w-0 flex-1 space-y-0.5">
               <span className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-medium text-foreground">{e.recipe.name}</span>
-                <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1 font-mono text-2xs text-muted-foreground">
                   <Clock className="h-3 w-3" />
                   {e.recipe.schedule_label}
                 </span>
                 {added && (
-                  <span className="text-[10.5px] text-emerald-600 dark:text-emerald-400">
+                  <span className="text-2xs text-success">
                     added
                   </span>
                 )}
                 {!added && !e.available && (
-                  <span className="inline-flex items-center gap-1 text-[10.5px] text-amber-600 dark:text-amber-400">
+                  <span className="inline-flex items-center gap-1 text-2xs text-warning">
                     <AlertTriangle className="h-3 w-3" />
                     needs {e.missing_bins.join(", ")}
                   </span>
                 )}
               </span>
-              <span className="block text-[11.5px] text-muted-foreground">
+              <span className="block text-2xs text-muted-foreground">
                 {e.recipe.description}
               </span>
             </span>
@@ -133,7 +133,7 @@ export function RecipeGalleryDialog({
           <NativeSelect
             value={botId}
             onChange={(e) => setBotId(e.target.value)}
-            className="h-7 w-48 text-xs"
+            className="h-9 w-48 sm:h-7 sm:text-xs"
           >
             {bots.map((b) => (
               <option key={b.id} value={b.id}>

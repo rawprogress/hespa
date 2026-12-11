@@ -10,6 +10,7 @@ export type ShortcutAction =
   | { type: "help" }
   | { type: "interrupt" }
   | { type: "new_thread" }
+  | { type: "panel"; side: "left" | "right" }
   | { type: "bot"; index: number };
 
 export type KeyLike = Pick<
@@ -34,6 +35,8 @@ export function matchShortcut(e: KeyLike, inEditable: boolean): ShortcutAction |
     if (key === "/" || e.code === "Slash") return { type: "help" };
     if (key === "." || e.code === "Period") return { type: "interrupt" };
     if (e.code === "KeyN") return { type: "new_thread" };
+    if (e.code === "KeyB" || e.key === "[") return { type: "panel", side: "left" };
+    if (e.code === "KeyI" || e.key === "]") return { type: "panel", side: "right" };
     const idx = digitIndex(e.code);
     if (idx !== null) return { type: "bot", index: idx };
     return null;
@@ -75,6 +78,9 @@ export function shortcutHelpRows(mac: boolean): { global: ShortcutHelpRow[]; com
       { keys: [mod, "1–9"], label: "Switch to bot 1–9", note: `${alt}+1–9 in a browser tab` },
       { keys: [mod, "N"], label: "New thread", note: `${alt}+N in a browser tab` },
       { keys: [mod, "."], label: "Interrupt the running turn" },
+      { keys: [mod, "B"], label: "Navigation panel", note: `${mod}+[ also works` },
+      { keys: [mod, "I"], label: "Session panel", note: `${mod}+] also works` },
+      { keys: ["Esc"], label: "Close a floating panel" },
     ],
     composer: [
       { keys: ["Enter"], label: "Send (newline on touch keyboards)" },

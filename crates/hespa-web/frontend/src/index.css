@@ -2,6 +2,19 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* ============================================================
+   Hespa design tokens
+   - Neutral graphite surfaces (dark default, light, OLED obsidian, cool slate).
+   - One restrained accent ("signal" cyan, after the jellyfish mark): focus rings, the
+     active navigation marker, links, running/live state and text selection. Primary
+     buttons stay neutral (white on dark, ink on light).
+   - Type scale: 11 / 12 / 13 / 14 / 16 / 20 / 24 px. Mono only for code, paths, ids.
+   - Spacing on a 4 px grid; radii 6 (controls) / 8 (cards) / 12 (panels, composer) /
+     16 (dialogs, sheets).
+   - Motion: fast and quiet. 120 ms feedback, 180 ms popovers, 240 ms dialogs/sheets;
+     strong ease-out curves; nothing animates for keyboard-driven, high-frequency UI.
+   ============================================================ */
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -15,130 +28,215 @@
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-subtle-foreground: var(--subtle-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-signal: var(--signal);
+  --color-signal-foreground: var(--signal-foreground);
+  --color-signal-soft: var(--signal-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--destructive);
+  --color-danger-soft: var(--danger-soft);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-accent: var(--sidebar-accent);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+
+  --text-2xs: 11px;
+  --text-2xs--line-height: 16px;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-base: 14px;
+  --text-base--line-height: 22px;
+  --text-lg: 16px;
+  --text-lg--line-height: 24px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+
+  --shadow-xs: var(--elev-xs);
+  --shadow-sm: var(--elev-sm);
+  --shadow-md: var(--elev-md);
+  --shadow-lg: var(--elev-lg);
+  --shadow-xl: var(--elev-lg);
+  --shadow-2xl: var(--elev-lg);
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
 }
 
 :root {
-  --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.141 0.005 285.823);
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 240ms;
+
+  /* Spring presets as CSS `linear()` curves (sampled damped springs that start with some
+     velocity). Pair each with its duration: most of the travel happens in the first third,
+     the rest is the settle. `--spring-panel` overshoots ~2%, `--spring` ~5% (rows, toasts,
+     highlights), `--spring-pop` ~23% of a small scale change (badges, icons, chips). */
+  --spring-panel: linear(0, 0.245, 0.437, 0.586, 0.701, 0.788, 0.855, 0.904, 0.941, 0.968, 0.987, 1.000, 1.009, 1.015, 1.018, 1.019, 1.019, 1.019, 1.018, 1.016, 1.015, 1.013, 1.012, 1.010, 1.009, 1.008, 1.007, 1.006, 1.005, 1);
+  --dur-panel: 340ms;
+  --spring: linear(0, 0.256, 0.460, 0.620, 0.744, 0.838, 0.909, 0.960, 0.997, 1.022, 1.038, 1.047, 1.052, 1.053, 1.051, 1.048, 1.044, 1.040, 1.035, 1.031, 1.026, 1.022, 1.019, 1.016, 1.013, 1.010, 1.008, 1.007, 1.005, 1);
+  --dur-spring: 380ms;
+  --spring-pop: linear(0, 0.325, 0.599, 0.818, 0.984, 1.101, 1.176, 1.216, 1.229, 1.221, 1.201, 1.173, 1.141, 1.109, 1.079, 1.052, 1.030, 1.013, 0.999, 0.990, 0.985, 0.982, 0.981, 0.982, 0.984, 0.986, 0.989, 0.991, 0.994, 1);
+  --dur-pop: 420ms;
+
+  /* Neutral light */
+  --background: oklch(0.993 0.001 260);
+  --foreground: oklch(0.2 0.006 265);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.141 0.005 285.823);
+  --card-foreground: var(--foreground);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.141 0.005 285.823);
-  --primary: oklch(0.18 0.006 285.885);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.962 0.003 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
-  --muted: oklch(0.962 0.003 286.375);
-  --muted-foreground: oklch(0.45 0.012 286.0);
-  --accent: oklch(0.955 0.004 286.375);
-  --accent-foreground: oklch(0.141 0.005 285.823);
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.905 0.004 286.32);
-  --input: oklch(0.87 0.005 286.32);
-  --ring: oklch(0.55 0.015 286.0);
-  --sidebar: oklch(0.982 0.002 286.375);
-  --sidebar-foreground: oklch(0.141 0.005 285.823);
-  --sidebar-accent: oklch(0.945 0.004 286.375);
-  --sidebar-accent-foreground: oklch(0.141 0.005 285.823);
-  --sidebar-border: oklch(0.915 0.004 286.32);
+  --popover-foreground: var(--foreground);
+  --primary: oklch(0.22 0.006 265);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.965 0.002 260);
+  --secondary-foreground: oklch(0.24 0.006 265);
+  --muted: oklch(0.965 0.002 260);
+  --muted-foreground: oklch(0.47 0.01 265);
+  --subtle-foreground: oklch(0.54 0.008 265);
+  --accent: oklch(0.955 0.003 260);
+  --accent-foreground: oklch(0.2 0.006 265);
+  --destructive: oklch(0.55 0.2 25);
+  --destructive-foreground: oklch(0.99 0 0);
+  --danger-soft: oklch(0.55 0.2 25 / 9%);
+  --border: oklch(0.22 0.01 265 / 9%);
+  --border-strong: oklch(0.22 0.01 265 / 15%);
+  --input: oklch(0.22 0.01 265 / 14%);
+  --ring: oklch(0.56 0.12 225);
+  --signal: oklch(0.51 0.12 225);
+  --signal-foreground: oklch(0.99 0 0);
+  --signal-soft: oklch(0.56 0.12 225 / 10%);
+  --success: oklch(0.52 0.13 155);
+  --success-soft: oklch(0.6 0.14 155 / 11%);
+  --warning: oklch(0.53 0.13 65);
+  --warning-soft: oklch(0.75 0.15 75 / 16%);
+  --sidebar: oklch(0.978 0.002 260);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-accent: oklch(0.22 0.01 265 / 6%);
+  --sidebar-accent-foreground: oklch(0.18 0.006 265);
+  --sidebar-border: oklch(0.22 0.01 265 / 8%);
+  --elev-xs: 0 1px 1px oklch(0.2 0.01 265 / 4%);
+  --elev-sm: 0 1px 2px oklch(0.2 0.01 265 / 6%), 0 1px 1px oklch(0.2 0.01 265 / 3%);
+  --elev-md: 0 4px 12px -2px oklch(0.2 0.01 265 / 8%), 0 1px 3px oklch(0.2 0.01 265 / 6%);
+  --elev-lg: 0 16px 40px -8px oklch(0.2 0.01 265 / 16%), 0 2px 6px oklch(0.2 0.01 265 / 6%);
+  --code-bg: oklch(0.975 0.002 260);
+  --diff-add-bg: oklch(0.62 0.15 155 / 11%);
+  --diff-add-fg: oklch(0.42 0.12 155);
+  --diff-del-bg: oklch(0.6 0.2 25 / 9%);
+  --diff-del-fg: oklch(0.48 0.17 25);
+  --overlay: oklch(0.2 0.01 265 / 28%);
 }
 
 .dark {
-  --background: oklch(0.141 0.004 285.823);
-  --foreground: oklch(0.975 0.002 286.0);
-  --card: oklch(0.172 0.005 285.885);
-  --card-foreground: oklch(0.975 0.002 286.0);
-  --popover: oklch(0.185 0.005 285.885);
-  --popover-foreground: oklch(0.975 0.002 286.0);
-  --primary: oklch(0.975 0 0);
-  --primary-foreground: oklch(0.141 0.004 285.823);
-  --secondary: oklch(0.228 0.006 286.033);
-  --secondary-foreground: oklch(0.96 0.002 286.0);
-  --muted: oklch(0.215 0.005 286.033);
-  --muted-foreground: oklch(0.70 0.009 286.0);
-  --accent: oklch(0.24 0.006 286.033);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.65 0.21 22.0);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(1 0 0 / 9%);
-  --input: oklch(1 0 0 / 13%);
-  --ring: oklch(0.72 0.015 286.067);
-  --sidebar: oklch(0.156 0.004 285.823);
-  --sidebar-foreground: oklch(0.975 0.002 286.0);
-  --sidebar-accent: oklch(0.225 0.006 286.033);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 8%);
+  /* Neutral dark (default) */
+  --background: oklch(0.155 0.003 265);
+  --foreground: oklch(0.955 0.002 265);
+  --card: oklch(0.18 0.004 265);
+  --card-foreground: var(--foreground);
+  --popover: oklch(0.2 0.004 265);
+  --popover-foreground: var(--foreground);
+  --primary: oklch(0.955 0.002 265);
+  --primary-foreground: oklch(0.17 0.004 265);
+  --secondary: oklch(0.215 0.004 265);
+  --secondary-foreground: oklch(0.93 0.002 265);
+  --muted: oklch(0.2 0.004 265);
+  --muted-foreground: oklch(0.7 0.008 265);
+  --subtle-foreground: oklch(0.62 0.008 265);
+  --accent: oklch(1 0 0 / 6%);
+  --accent-foreground: oklch(0.97 0 0);
+  --destructive: oklch(0.66 0.19 23);
+  --destructive-foreground: oklch(0.99 0 0);
+  --danger-soft: oklch(0.66 0.19 23 / 13%);
+  --border: oklch(1 0 0 / 8%);
+  --border-strong: oklch(1 0 0 / 13%);
+  --input: oklch(1 0 0 / 11%);
+  --ring: oklch(0.76 0.11 215);
+  --signal: oklch(0.78 0.11 212);
+  --signal-foreground: oklch(0.17 0.02 230);
+  --signal-soft: oklch(0.78 0.11 212 / 13%);
+  --success: oklch(0.76 0.14 158);
+  --success-soft: oklch(0.72 0.14 158 / 13%);
+  --warning: oklch(0.82 0.13 78);
+  --warning-soft: oklch(0.8 0.14 78 / 13%);
+  --sidebar: oklch(0.135 0.003 265);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-accent: oklch(1 0 0 / 6%);
+  --sidebar-accent-foreground: oklch(0.98 0 0);
+  --sidebar-border: oklch(1 0 0 / 7%);
+  --elev-xs: 0 1px 0 oklch(0 0 0 / 20%);
+  --elev-sm: 0 1px 2px oklch(0 0 0 / 30%);
+  --elev-md: 0 6px 16px -4px oklch(0 0 0 / 45%), 0 0 0 1px oklch(1 0 0 / 4%);
+  --elev-lg: 0 24px 56px -12px oklch(0 0 0 / 60%), 0 0 0 1px oklch(1 0 0 / 5%);
+  --code-bg: oklch(0.135 0.003 265);
+  --diff-add-bg: oklch(0.7 0.14 158 / 10%);
+  --diff-add-fg: oklch(0.82 0.11 158);
+  --diff-del-bg: oklch(0.66 0.19 23 / 11%);
+  --diff-del-fg: oklch(0.8 0.12 23);
+  --overlay: oklch(0 0 0 / 55%);
 }
 
 /* OLED Pure Black (`obsidian`) */
 .theme-obsidian {
   --background: oklch(0 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.115 0.003 285.8);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.135 0.004 285.8);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.985 0 0);
-  --primary-foreground: oklch(0 0 0);
-  --secondary: oklch(0.18 0.004 286.0);
-  --secondary-foreground: oklch(0.97 0 0);
-  --muted: oklch(0.165 0.004 286.0);
-  --muted-foreground: oklch(0.68 0.008 286.0);
-  --accent: oklch(0.2 0.005 286.0);
-  --accent-foreground: oklch(0.99 0 0);
-  --border: oklch(1 0 0 / 11%);
-  --input: oklch(1 0 0 / 15%);
-  --sidebar: oklch(0.06 0.002 285.8);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.17 0.004 286.0);
-  --sidebar-accent-foreground: oklch(0.99 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
+  --card: oklch(0.13 0.002 265);
+  --popover: oklch(0.16 0.003 265);
+  --secondary: oklch(0.17 0.003 265);
+  --muted: oklch(0.15 0.003 265);
+  --accent: oklch(1 0 0 / 7%);
+  --border: oklch(1 0 0 / 10%);
+  --border-strong: oklch(1 0 0 / 15%);
+  --input: oklch(1 0 0 / 14%);
+  --sidebar: oklch(0.07 0.002 265);
+  --sidebar-accent: oklch(1 0 0 / 7%);
+  --sidebar-border: oklch(1 0 0 / 9%);
+  --code-bg: oklch(0.09 0.002 265);
 }
 
 /* Cool Linear Slate (`slate`) */
 .theme-slate {
-  --background: oklch(0.155 0.015 258.0);
-  --foreground: oklch(0.968 0.006 250.0);
-  --card: oklch(0.192 0.018 258.0);
-  --card-foreground: oklch(0.968 0.006 250.0);
-  --popover: oklch(0.205 0.019 258.0);
-  --popover-foreground: oklch(0.968 0.006 250.0);
-  --primary: oklch(0.955 0.008 250.0);
-  --primary-foreground: oklch(0.155 0.015 258.0);
-  --secondary: oklch(0.245 0.02 258.0);
-  --secondary-foreground: oklch(0.955 0.008 250.0);
-  --muted: oklch(0.23 0.018 258.0);
-  --muted-foreground: oklch(0.69 0.018 255.0);
-  --accent: oklch(0.265 0.022 258.0);
-  --accent-foreground: oklch(0.98 0.005 250.0);
-  --border: oklch(0.75 0.03 255.0 / 14%);
-  --input: oklch(0.75 0.03 255.0 / 19%);
-  --ring: oklch(0.72 0.08 250.0);
-  --sidebar: oklch(0.172 0.016 258.0);
-  --sidebar-foreground: oklch(0.968 0.006 250.0);
-  --sidebar-accent: oklch(0.24 0.02 258.0);
-  --sidebar-accent-foreground: oklch(0.98 0.005 250.0);
-  --sidebar-border: oklch(0.75 0.03 255.0 / 12%);
+  --background: oklch(0.165 0.014 262);
+  --foreground: oklch(0.96 0.006 255);
+  --card: oklch(0.195 0.016 262);
+  --popover: oklch(0.215 0.018 262);
+  --primary: oklch(0.96 0.006 255);
+  --primary-foreground: oklch(0.17 0.014 262);
+  --secondary: oklch(0.235 0.018 262);
+  --muted: oklch(0.215 0.016 262);
+  --muted-foreground: oklch(0.71 0.018 258);
+  --subtle-foreground: oklch(0.63 0.018 258);
+  --accent: oklch(0.8 0.04 255 / 8%);
+  --border: oklch(0.78 0.03 255 / 11%);
+  --border-strong: oklch(0.78 0.03 255 / 17%);
+  --input: oklch(0.78 0.03 255 / 15%);
+  --sidebar: oklch(0.148 0.014 262);
+  --sidebar-accent: oklch(0.8 0.04 255 / 9%);
+  --sidebar-border: oklch(0.78 0.03 255 / 10%);
+  --code-bg: oklch(0.15 0.014 262);
 }
 
 @layer base {
@@ -148,9 +246,19 @@
 
   /* One consistent keyboard focus ring for every interactive element that does not
      style its own (zero specificity, so component focus-visible utilities still win). */
-  :where(button, a[href], select, summary, [role="button"], [role="tab"], [role="option"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  :where(button, a[href], select, summary, input, textarea, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [tabindex]:not([tabindex="-1"])):focus-visible {
     outline: 2px solid var(--ring);
-    outline-offset: 1px;
+    outline-offset: 2px;
+  }
+
+  html {
+    color-scheme: light;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  html.dark {
+    color-scheme: dark;
   }
 
   html,
@@ -162,25 +270,43 @@
     padding: 0;
     overflow: hidden;
     font-family: var(--font-sans);
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-size: 13px;
+    line-height: 20px;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01";
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    caret-color: var(--foreground);
+    text-rendering: optimizeLegibility;
+    caret-color: var(--signal);
+  }
+
+  button,
+  [role="button"],
+  a,
+  label,
+  summary {
+    touch-action: manipulation;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+    letter-spacing: -0.011em;
   }
 
   ::selection {
-    background: oklch(0.62 0.16 255 / 26%);
+    background: color-mix(in oklab, var(--signal) 28%, transparent);
     color: var(--foreground);
   }
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: oklch(0.55 0 0 / 22%) transparent;
+    scrollbar-color: color-mix(in oklab, var(--foreground) 16%, transparent) transparent;
   }
 
   *::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 8px;
+    height: 8px;
   }
 
   *::-webkit-scrollbar-track {
@@ -188,12 +314,434 @@
   }
 
   *::-webkit-scrollbar-thumb {
-    background: oklch(0.55 0 0 / 22%);
+    background: color-mix(in oklab, var(--foreground) 14%, transparent);
+    border: 2px solid transparent;
+    background-clip: padding-box;
     border-radius: 9999px;
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background: oklch(0.55 0 0 / 38%);
+    background: color-mix(in oklab, var(--foreground) 26%, transparent);
+    background-clip: padding-box;
+  }
+
+  /* Native selects follow the theme (Windows dark mode). */
+  select {
+    background-color: var(--background);
+    color: var(--foreground);
+  }
+
+  kbd {
+    font-family: var(--font-sans);
+  }
+}
+
+/* ============================================================
+   Motion
+   Radix sets data-state="open|closed" and waits for `animationend` before unmounting,
+   so enter/exit are keyframes on the content and overlay. Exit is faster than enter.
+   ============================================================ */
+@keyframes hespa-fade-in { from { opacity: 0; } }
+@keyframes hespa-fade-out { to { opacity: 0; } }
+@keyframes hespa-pop-in { from { opacity: 0; transform: translateY(6px) scale(0.97); } }
+@keyframes hespa-pop-out { to { opacity: 0; transform: translateY(2px) scale(0.98); } }
+@keyframes hespa-rise-in { from { transform: translateY(100%); } }
+@keyframes hespa-rise-out { to { transform: translateY(100%); } }
+@keyframes hespa-slide-in-left { from { transform: translateX(-100%); } }
+@keyframes hespa-slide-out-left { to { transform: translateX(-100%); } }
+@keyframes hespa-slide-in-right { from { transform: translateX(100%); } }
+@keyframes hespa-slide-out-right { to { transform: translateX(100%); } }
+@keyframes hespa-menu-in { from { opacity: 0; transform: scale(0.96) translateY(-2px); } }
+@keyframes hespa-menu-out { to { opacity: 0; transform: scale(0.98); } }
+@keyframes hespa-toast-in { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
+@keyframes hespa-shimmer { to { background-position: -200% 0; } }
+@keyframes hespa-pulse-dot { 50% { opacity: 0.35; } }
+
+.hespa-overlay[data-state="open"] { animation: hespa-fade-in var(--dur-slow) var(--ease-out); }
+.hespa-overlay[data-state="closed"] { animation: hespa-fade-out var(--dur-base) var(--ease-out); }
+
+/* Centered dialog (desktop) / bottom sheet (phones). */
+.hespa-dialog[data-state="open"] { animation: hespa-pop-in var(--dur-slow) var(--ease-out); }
+.hespa-dialog[data-state="closed"] { animation: hespa-pop-out 150ms var(--ease-out); }
+@media (max-width: 639px) {
+  .hespa-dialog.hespa-dialog-sheet[data-state="open"] { animation: hespa-rise-in 320ms var(--ease-drawer); }
+  .hespa-dialog.hespa-dialog-sheet[data-state="closed"] { animation: hespa-rise-out 200ms var(--ease-out); }
+}
+/* The command palette opens instantly (used many times a day); it only fades out. */
+.hespa-dialog.hespa-instant[data-state="open"] { animation: none; }
+.hespa-dialog.hespa-instant[data-state="closed"] { animation: hespa-fade-out 100ms var(--ease-out); }
+
+.hespa-sheet-left[data-state="open"] { animation: hespa-slide-in-left 280ms var(--ease-drawer); }
+.hespa-sheet-left[data-state="closed"] { animation: hespa-slide-out-left 200ms var(--ease-out); }
+.hespa-sheet-right[data-state="open"] { animation: hespa-slide-in-right 280ms var(--ease-drawer); }
+.hespa-sheet-right[data-state="closed"] { animation: hespa-slide-out-right 200ms var(--ease-out); }
+
+/* Floating edge panels (components/shell/EdgePanels.tsx): transitions, not keyframes, so a
+   peek that closes mid-way reverses smoothly. Closed panels end hidden (visibility), so they
+   leave the tab order and the accessibility tree. */
+.hespa-edge-panel {
+  transition:
+    transform var(--dur-panel) var(--spring-panel),
+    opacity 140ms var(--ease-out),
+    visibility 0s linear 0s;
+}
+.hespa-edge-panel[data-state="closed"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    transform 160ms var(--ease-out),
+    opacity 140ms var(--ease-out),
+    visibility 0s linear 160ms;
+}
+.hespa-edge-panel[data-side="left"][data-state="closed"] { transform: translateX(calc(-100% - 16px)); }
+.hespa-edge-panel[data-side="right"][data-state="closed"] { transform: translateX(calc(100% + 16px)); }
+.hespa-edge-panel[data-docked] { transition: none; }
+.hespa-panel-scrim {
+  opacity: 0;
+  pointer-events: none;
+  backdrop-filter: blur(0px);
+  transition:
+    opacity 200ms var(--ease-out),
+    backdrop-filter 260ms var(--ease-out);
+}
+.hespa-panel-scrim[data-state="open"] {
+  opacity: 1;
+  pointer-events: auto;
+  backdrop-filter: blur(2px);
+}
+/* Panel content arrives as one short wave right behind the panel (sections ~25ms apart,
+   gaps shrinking), only while it opens; a docked panel's content just sits there. */
+.hespa-edge-panel[data-state="open"]:not([data-docked]) [data-stagger] > :not(.hespa-glide) {
+  animation: hespa-enter-sm 220ms var(--ease-out) both;
+}
+.hespa-edge-panel[data-state="open"]:not([data-docked]) [data-stagger] > :nth-child(2) { animation-delay: 30ms; }
+.hespa-edge-panel[data-state="open"]:not([data-docked]) [data-stagger] > :nth-child(3) { animation-delay: 55ms; }
+.hespa-edge-panel[data-state="open"]:not([data-docked]) [data-stagger] > :nth-child(4) { animation-delay: 75ms; }
+.hespa-edge-panel[data-state="open"]:not([data-docked]) [data-stagger] > :nth-child(5) { animation-delay: 90ms; }
+.hespa-edge-panel[data-state="open"]:not([data-docked]) [data-stagger] > :nth-child(n + 6) { animation-delay: 100ms; }
+/* Resize handle: the grip glows while hovered or dragged. */
+.hespa-resize-grip {
+  opacity: 0;
+  transform: scaleY(0.6);
+  transition:
+    opacity 160ms var(--ease-out),
+    transform var(--dur-spring) var(--spring);
+}
+.group:hover > .hespa-resize-grip,
+.group:focus-visible > .hespa-resize-grip,
+.group[data-dragging] > .hespa-resize-grip {
+  opacity: 1;
+  transform: scaleY(1);
+}
+
+/* Dropdowns, popovers, selects: scale from their trigger. */
+.hespa-menu,
+[data-radix-popper-content-wrapper] > [data-side] {
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin, var(--radix-popover-content-transform-origin, var(--radix-select-content-transform-origin, top)));
+}
+.hespa-menu[data-state="open"],
+[data-radix-popper-content-wrapper] > [data-side][data-state="open"] { animation: hespa-menu-in 160ms var(--ease-out); }
+.hespa-menu[data-state="closed"],
+[data-radix-popper-content-wrapper] > [data-side][data-state="closed"] { animation: hespa-menu-out 100ms var(--ease-out); }
+
+.hespa-toast { animation: hespa-toast-in var(--dur-spring) var(--spring) both; }
+.hespa-toast[data-leaving] { animation: hespa-toast-out 160ms var(--ease-out) both; }
+@keyframes hespa-toast-out { to { opacity: 0; transform: translateY(4px) scale(0.96); } }
+
+/* Pressable feedback. */
+.hespa-press {
+  transition-property: transform, background-color, color, border-color, box-shadow, opacity;
+  transition-duration: var(--dur-fast);
+  transition-timing-function: var(--ease-out);
+}
+.hespa-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Loading placeholder. */
+.hespa-skeleton {
+  border-radius: var(--radius-sm);
+  background: linear-gradient(90deg, var(--muted) 0%, color-mix(in oklab, var(--muted), var(--foreground) 6%) 50%, var(--muted) 100%);
+  background-size: 200% 100%;
+  animation: hespa-shimmer 1.4s linear infinite;
+}
+
+.hespa-live-dot {
+  animation: hespa-breathe 1.8s ease-in-out infinite;
+}
+
+/* ------------------------------------------------------------
+   Motion kit: one vocabulary used everywhere. Composite-only (transform, opacity,
+   clip-path, filter) except the explicit height reveal of `.hespa-collapsible`.
+   ------------------------------------------------------------ */
+@keyframes hespa-enter { from { opacity: 0; transform: translateY(6px); } }
+@keyframes hespa-enter-sm { from { opacity: 0; transform: translateY(3px); } }
+@keyframes hespa-enter-x { from { opacity: 0; transform: translateX(var(--enter-x, 12px)); } }
+@keyframes hespa-pop { from { opacity: 0; transform: scale(0.88); } }
+@keyframes hespa-breathe { 50% { opacity: 0.45; transform: scale(0.72); } }
+@keyframes hespa-spin { to { transform: rotate(360deg); } }
+@keyframes hespa-float { 50% { transform: translateY(-3px); } }
+@keyframes hespa-draw { from { stroke-dashoffset: var(--draw-len, 64); } to { stroke-dashoffset: 0; } }
+@keyframes hespa-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-3px); }
+  40% { transform: translateX(3px); }
+  60% { transform: translateX(-2px); }
+  80% { transform: translateX(1px); }
+}
+@keyframes hespa-reveal-down { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes hespa-attention {
+  0% { opacity: 0; transform: scale(0.985); }
+  25% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1.015); }
+}
+@keyframes hespa-ping { from { opacity: 0.55; transform: scale(1); } to { opacity: 0; transform: scale(1.6); } }
+@keyframes hespa-text-shimmer { to { background-position: -200% 0; } }
+@keyframes hespa-roll-up { from { transform: translateY(60%); opacity: 0; } }
+@keyframes hespa-roll-down { from { transform: translateY(-60%); opacity: 0; } }
+@keyframes hespa-roll-out-up { to { transform: translateY(-60%); opacity: 0; } }
+@keyframes hespa-roll-out-down { to { transform: translateY(60%); opacity: 0; } }
+
+/* A timeline row that arrived live. Uses the individual `translate` property so it
+   composes with the virtualizer's own `transform`. */
+@keyframes hespa-rise { from { opacity: 0; translate: 0 8px; } }
+.hespa-rise { animation: hespa-rise 280ms var(--ease-out) both; }
+
+/* Something new arrived (a message, a row, a card). */
+.hespa-enter { animation: hespa-enter 260ms var(--ease-out) both; }
+.hespa-enter-sm { animation: hespa-enter-sm 200ms var(--ease-out) both; }
+/* Sideways step inside a panel (forward: from the right, back: from the left). */
+.hespa-enter-x { animation: hespa-enter-x 260ms var(--ease-out) both; }
+/* Small things appear with a little bounce (chips, badges, attachments, icons). */
+.hespa-pop { animation: hespa-pop var(--dur-pop) var(--spring-pop) both; }
+.hespa-fade { animation: hespa-fade-in 220ms var(--ease-out) both; }
+/* Content that unrolls top-down (diffs, code). */
+.hespa-reveal { animation: hespa-reveal-down 320ms var(--ease-out) both; }
+/* A status icon that just turned into a check draws itself; an error shakes once. */
+.hespa-draw path,
+.hespa-draw polyline {
+  stroke-dasharray: var(--draw-len, 64);
+  animation: hespa-draw 360ms var(--ease-out) both;
+}
+.hespa-shake { animation: hespa-shake 380ms var(--ease-out) 1; }
+/* A slowly turning ring around a running bot's avatar. */
+.hespa-orbit { animation: hespa-spin 2.4s linear infinite; }
+/* Ambient motion for empty states. */
+.hespa-float { animation: hespa-float 4.5s ease-in-out infinite; }
+/* "Thinking…": a soft light passes over the label. */
+.hespa-text-shimmer {
+  background: linear-gradient(90deg, currentColor 0%, currentColor 40%, color-mix(in oklab, currentColor, var(--background) 65%) 50%, currentColor 60%, currentColor 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: hespa-text-shimmer 1.8s linear infinite;
+}
+/* One soft glow inside a card that needs you (a pseudo layer: opacity + scale only). */
+.hespa-attention { position: relative; }
+.hespa-attention::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--warning) 70%, transparent), inset 0 0 22px color-mix(in oklab, var(--warning) 22%, transparent);
+  opacity: 0;
+  animation: hespa-attention 1.4s var(--ease-out) 120ms 1 both;
+}
+/* A ring that pings out of a pill once when its count goes up (a keyed child span). */
+.hespa-ping-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  pointer-events: none;
+  opacity: 0;
+  animation: hespa-ping 700ms var(--ease-out) 1;
+}
+
+/* Height reveal (expand / collapse): grid rows 0fr → 1fr plus a fade. */
+.hespa-collapsible {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 240ms var(--ease-out),
+    opacity 180ms var(--ease-out);
+}
+.hespa-collapsible[data-open] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.hespa-collapsible > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Shared highlight that glides between list items (components/motion/Glide.tsx). */
+.hespa-glide {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    transform var(--dur-spring) var(--spring),
+    height var(--dur-spring) var(--spring),
+    width var(--dur-spring) var(--spring),
+    opacity 140ms var(--ease-out);
+}
+.hespa-glide[data-visible] { opacity: 1; }
+.hespa-glide[data-instant] { transition: opacity 140ms var(--ease-out); }
+
+/* "Latest" jump button: springs up from the composer edge, drops away fast. */
+.hespa-latest { animation: hespa-latest-in var(--dur-spring) var(--spring) both; }
+.hespa-latest[data-state="closed"] { animation: hespa-latest-out 150ms var(--ease-out) both; }
+@keyframes hespa-latest-in { from { opacity: 0; transform: translate(-50%, 10px) scale(0.92); } }
+@keyframes hespa-latest-out { to { opacity: 0; transform: translate(-50%, 6px) scale(0.96); } }
+
+/* Streaming text: each new chunk fades in where it lands. */
+.hespa-chunk { animation: hespa-fade-in 200ms var(--ease-out) both; }
+
+/* Composer: the textarea eases to its new height (a small, contained layout change). */
+.hespa-autogrow { transition: height 140ms var(--ease-out); }
+/* A control that swaps in and out (the Stop pill while a turn runs). */
+.hespa-swap { animation: hespa-pop var(--dur-pop) var(--spring-pop) both; }
+.hespa-swap[data-state="closed"] { animation: hespa-pop-out 140ms var(--ease-out) both; }
+
+/* Command palette: result groups fade in as one quick wave when it opens (opacity only,
+   capped; typing does not replay it beyond a group remount). */
+.hespa-palette-list [cmdk-group] { animation: hespa-fade-in 160ms var(--ease-out) both; }
+.hespa-palette-list [cmdk-group]:nth-of-type(2) { animation-delay: 25ms; }
+.hespa-palette-list [cmdk-group]:nth-of-type(3) { animation-delay: 45ms; }
+.hespa-palette-list [cmdk-group]:nth-of-type(n + 4) { animation-delay: 60ms; }
+
+/* A board card lifted by a drag (the floating copy follows the pointer). */
+.hespa-drag-ghost {
+  box-shadow: 0 18px 40px -12px rgb(0 0 0 / 0.35), 0 4px 12px -4px rgb(0 0 0 / 0.18);
+  border-color: var(--border-strong) !important;
+  transition: none !important;
+  will-change: transform;
+}
+
+/* A list row that was removed folds away. */
+.hespa-row-out {
+  display: grid;
+  pointer-events: none;
+  animation: hespa-row-out 200ms var(--ease-out) both;
+}
+.hespa-row-out > * { min-height: 0; overflow: hidden; }
+@keyframes hespa-row-out {
+  from { grid-template-rows: 1fr; opacity: 1; }
+  to { grid-template-rows: 0fr; opacity: 0; }
+}
+
+/* Odometer digits (components/motion/RollingNumber.tsx). */
+.hespa-roll { display: inline-flex; overflow: hidden; }
+.hespa-roll > span { display: inline-block; }
+.hespa-roll [data-roll="up"] { animation: hespa-roll-up 300ms var(--spring) both; }
+.hespa-roll [data-roll="down"] { animation: hespa-roll-down 300ms var(--spring) both; }
+
+/* Focus rings ease in (tighten onto the control) instead of snapping on. */
+@keyframes hespa-focus-in { from { outline-offset: 5px; outline-color: transparent; } }
+:where(button, a, input, select, textarea, summary, [role="button"], [role="tab"], [tabindex]):focus-visible {
+  animation: hespa-focus-in 160ms var(--ease-out);
+}
+
+/* First paint: the shell settles in once per page load (not on thread switches). */
+.hespa-boot #hespa-main > header,
+.hespa-boot [data-edge-panel][data-docked] { animation: hespa-fade-in 220ms var(--ease-out) both; }
+.hespa-boot #hespa-main > :nth-last-child(2) { animation: hespa-enter 300ms var(--ease-out) 40ms both; }
+.hespa-boot #hespa-main > :last-child { animation: hespa-enter 300ms var(--ease-out) 90ms both; }
+
+/* Theme switch: a cross-fade through the View Transitions API. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 260ms;
+  animation-timing-function: var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hespa-dialog[data-state],
+  .hespa-sheet-left[data-state],
+  .hespa-sheet-right[data-state],
+  .hespa-menu[data-state],
+  [data-radix-popper-content-wrapper] > [data-side][data-state],
+  .hespa-toast {
+    animation-name: hespa-fade-in !important;
+  }
+  .hespa-dialog[data-state="closed"],
+  .hespa-sheet-left[data-state="closed"],
+  .hespa-sheet-right[data-state="closed"],
+  .hespa-menu[data-state="closed"],
+  .hespa-toast[data-leaving],
+  [data-radix-popper-content-wrapper] > [data-side][data-state="closed"] {
+    animation-name: hespa-fade-out !important;
+  }
+  .hespa-press:active:not(:disabled) {
+    transform: none;
+  }
+  .hespa-edge-panel,
+  .hespa-edge-panel[data-state="closed"] {
+    transform: none !important;
+    transition-property: opacity, visibility;
+  }
+  .hespa-skeleton,
+  .hespa-live-dot,
+  .hespa-orbit,
+  .hespa-float,
+  .hespa-text-shimmer,
+  .hespa-shake,
+  .hespa-ping-ring,
+  .hespa-attention::after {
+    animation: none;
+  }
+  .hespa-text-shimmer {
+    -webkit-text-fill-color: currentColor;
+    background: none;
+  }
+  /* Entrances keep only their fade; nothing moves. */
+  .hespa-enter,
+  .hespa-enter-sm,
+  .hespa-enter-x,
+  .hespa-rise,
+  .hespa-latest,
+  .hespa-pop,
+  .hespa-reveal,
+  .hespa-boot #hespa-main > *,
+  .hespa-boot [data-edge-panel][data-docked],
+  .hespa-edge-panel[data-state="open"] [data-stagger] > :not(.hespa-glide),
+  .hespa-roll [data-roll] {
+    animation: hespa-fade-in 120ms linear both !important;
+    animation-delay: 0ms !important;
+  }
+  .hespa-draw path,
+  .hespa-draw polyline {
+    animation: none;
+    stroke-dasharray: none;
+  }
+  .hespa-autogrow {
+    transition: none;
+  }
+  .hespa-swap {
+    animation: hespa-fade-in 120ms linear both !important;
+  }
+  .hespa-swap[data-state="closed"],
+  .hespa-latest[data-state="closed"] {
+    animation: hespa-fade-out 120ms linear both !important;
+  }
+  .hespa-glide,
+  .hespa-collapsible,
+  .hespa-resize-grip {
+    transition-property: opacity;
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+  }
+  :where(button, a, input, select, textarea, summary, [role="button"], [role="tab"], [tabindex]):focus-visible {
+    animation: none;
   }
 }
 
@@ -251,7 +799,7 @@
   color: var(--foreground);
   font-size: 14px;
   line-height: 1.65;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .hespa-md > *:first-child {
@@ -263,22 +811,23 @@
 }
 
 .hespa-md p {
-  margin: 0 0 10px;
+  margin: 0 0 12px;
 }
 
 .hespa-md h1,
 .hespa-md h2,
 .hespa-md h3,
 .hespa-md h4 {
-  margin: 18px 0 8px;
+  margin: 22px 0 8px;
   font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.3;
+  letter-spacing: -0.011em;
+  line-height: 1.35;
+  text-wrap: balance;
   color: var(--foreground);
 }
 
 .hespa-md h1 {
-  font-size: 18px;
+  font-size: 17px;
 }
 
 .hespa-md h2 {
@@ -286,11 +835,11 @@
 }
 
 .hespa-md h3 {
-  font-size: 14.5px;
+  font-size: 14px;
 }
 
 .hespa-md h4 {
-  font-size: 13.5px;
+  font-size: 13px;
   color: var(--muted-foreground);
 }
 
@@ -320,7 +869,7 @@
 .hespa-md ul,
 .hespa-md ol {
   margin: 0 0 10px;
-  padding-left: 20px;
+  padding-left: 22px;
 }
 
 .hespa-md ul {
@@ -333,14 +882,17 @@
 
 .hespa-md li {
   margin: 4px 0;
+  padding-left: 2px;
+}
+
+.hespa-md li::marker {
+  color: var(--subtle-foreground);
 }
 
 .hespa-md blockquote {
-  margin: 12px 0;
-  padding: 8px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--muted);
+  margin: 14px 0;
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid var(--border-strong);
   color: var(--muted-foreground);
 }
 
@@ -351,22 +903,29 @@
 }
 
 .hespa-md a {
-  color: oklch(0.68 0.16 250);
-  text-decoration: none;
+  color: var(--signal);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--signal) 35%, transparent);
   text-underline-offset: 3px;
+  transition: text-decoration-color var(--dur-fast) ease;
 }
 
 .hespa-md a:hover {
-  text-decoration: underline;
+  text-decoration-color: currentColor;
+}
+
+.hespa-md strong {
+  font-weight: 600;
+  color: var(--foreground);
 }
 
 .hespa-md code {
   font-family: var(--font-mono);
-  font-size: 12.5px;
-  padding: 1.5px 5px;
-  border-radius: 5px;
-  background: var(--secondary);
-  border: 1px solid var(--border);
+  font-size: 0.86em;
+  padding: 2px 5px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+  color: var(--foreground);
 }
 
 .hespa-md .md-table-wrap {
@@ -374,8 +933,7 @@
   overflow-x: auto;
   margin: 12px 0;
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--card);
+  border-radius: var(--radius-md);
   -webkit-overflow-scrolling: touch;
 }
 
@@ -390,15 +948,9 @@
 .hespa-md th,
 .hespa-md td {
   border-bottom: 1px solid var(--border);
-  border-right: 1px solid var(--border);
   padding: 8px 12px;
   text-align: left;
   vertical-align: top;
-}
-
-.hespa-md th:last-child,
-.hespa-md td:last-child {
-  border-right: 0;
 }
 
 .hespa-md tbody tr:last-child td {
@@ -406,12 +958,13 @@
 }
 
 .hespa-md tbody tr:hover {
-  background: var(--accent);
+  background: color-mix(in oklab, var(--foreground) 3%, transparent);
 }
 
 .hespa-md th {
-  background: var(--muted);
-  font-weight: 600;
+  background: color-mix(in oklab, var(--foreground) 3%, transparent);
+  font-size: 12px;
+  font-weight: 500;
   color: var(--muted-foreground);
   white-space: nowrap;
 }
@@ -425,10 +978,10 @@
 }
 
 .hespa-md .code-wrap {
-  margin: 12px 0;
-  border-radius: var(--radius-lg);
+  margin: 14px 0;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border);
-  background: var(--card);
+  background: var(--code-bg);
   overflow: hidden;
 }
 
@@ -436,31 +989,29 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 12px;
+  height: 34px;
+  padding: 0 6px 0 12px;
   border-bottom: 1px solid var(--border);
-  background: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--subtle-foreground);
 }
 
 .hespa-md .copy-btn {
   display: inline-flex;
   align-items: center;
-  height: 22px;
+  height: 24px;
   padding: 0 8px;
-  border-radius: 5px;
-  border: 1px solid transparent;
-  font-family: var(--font-mono);
-  font-size: 11px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: 12px;
   color: var(--muted-foreground);
   cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .hespa-md .copy-btn:hover {
-  background: var(--secondary);
-  border-color: var(--border);
+  background: var(--accent);
   color: var(--foreground);
 }
 
@@ -470,7 +1021,7 @@
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: 12.5px;
-  line-height: 1.55;
+  line-height: 1.6;
 }
 
 .hespa-md .code-wrap pre code {
@@ -483,24 +1034,24 @@
 .hespa-streaming::after {
   content: "";
   display: inline-block;
-  width: 6px;
-  height: 15px;
-  margin-left: 3px;
-  vertical-align: -2px;
-  border-radius: 2px;
-  background: var(--foreground);
-  animation: hespa-blink 1s ease-in-out infinite;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  border-radius: 1px;
+  background: var(--signal);
+  animation: hespa-blink 1s steps(2, jump-none) infinite;
 }
 
 @keyframes hespa-blink {
-  0%, 100% { opacity: 0.9; }
-  50% { opacity: 0.25; }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
 }
 
 .diff-block {
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
-  background: var(--background);
+  background: var(--code-bg);
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: 12px;
@@ -510,28 +1061,21 @@
 .diff-line {
   display: flex;
   gap: 8px;
-  padding: 1px 10px;
+  padding: 0 12px;
+  line-height: 20px;
   white-space: pre;
 }
 
 .diff-line.add {
-  background: oklch(0.65 0.17 152 / 14%);
-  color: oklch(0.78 0.14 152);
-}
-
-:root:not(.dark) .diff-line.add {
-  background: oklch(0.65 0.17 152 / 14%);
-  color: oklch(0.42 0.14 152);
+  background: var(--diff-add-bg);
+  color: var(--diff-add-fg);
+  box-shadow: inset 2px 0 0 color-mix(in oklab, var(--diff-add-fg) 55%, transparent);
 }
 
 .diff-line.del {
-  background: oklch(0.62 0.2 22 / 15%);
-  color: oklch(0.76 0.16 22);
-}
-
-:root:not(.dark) .diff-line.del {
-  background: oklch(0.62 0.2 22 / 12%);
-  color: oklch(0.48 0.19 22);
+  background: var(--diff-del-bg);
+  color: var(--diff-del-fg);
+  box-shadow: inset 2px 0 0 color-mix(in oklab, var(--diff-del-fg) 55%, transparent);
 }
 
 .diff-line.ctx {
@@ -546,8 +1090,8 @@
 }
 
 .diff-line.hunk {
-  color: var(--muted-foreground);
-  background: color-mix(in oklab, var(--muted) 60%, transparent);
+  color: var(--subtle-foreground);
+  background: color-mix(in oklab, var(--signal) 6%, transparent);
 }
 
 /* Syntax tokens in diffs (tool cards, diff review): restrained, readable on the add/del tints. */
@@ -566,17 +1110,19 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  .hespa-streaming::after {
+    animation: none;
+  }
+  .animate-spin {
+    animation-duration: 1.5s;
   }
 }
 
 /* Search hit / `#seq-<n>` jump: brief neutral highlight of the target message. */
 .hespa-jump-highlight {
-  outline: 2px solid color-mix(in oklab, var(--ring) 70%, transparent);
-  outline-offset: 4px;
+  outline: 2px solid color-mix(in oklab, var(--signal) 60%, transparent);
+  outline-offset: 6px;
+  border-radius: var(--radius-md);
   transition: outline-color 0.6s ease;
 }
 @media (prefers-reduced-motion: reduce) {

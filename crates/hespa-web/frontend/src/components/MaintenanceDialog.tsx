@@ -17,7 +17,7 @@ import type { MaintenanceReport } from "@/lib/types";
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
-    <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{children}</h3>
+    <h3 className="text-xs font-medium text-muted-foreground">{children}</h3>
   );
 }
 
@@ -119,7 +119,7 @@ export function MaintenanceDialog() {
               </section>
             )}
             {confirmVacuum && (
-              <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+              <p className="rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-warning">
                 A full vacuum rewrites the whole database file and switches it to incremental vacuum. Other requests
                 wait while it runs (usually a few seconds).
               </p>

@@ -3,14 +3,14 @@
 
 import { readFile } from "node:fs/promises";
 import { expect, test } from "./fixtures";
-import { onboardBot, openView } from "./helpers";
+import { areaPanel, onboardBot, openView } from "./helpers";
 
 const BOT = "e2e-bot";
 
 test("memory: remember, stemmed recall, review, export and permanent delete", async ({ page, hespa }) => {
   await onboardBot(page, hespa, BOT);
   await openView(page, "Memory");
-  const list = page.getByRole("main");
+  const list = areaPanel(page, "Memory");
   await expect(page.getByText("No memory facts yet")).toBeVisible();
 
   // Remember a shared, confirmed fact.

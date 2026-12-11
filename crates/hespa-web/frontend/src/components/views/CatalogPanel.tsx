@@ -37,11 +37,11 @@ export function CatalogPanel({ onClose }: { onClose: () => void }) {
   const [expanded, setExpanded] = useState<string | null>(null);
 
   return (
-    <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+    <div className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-xs">
       <div className="flex items-center justify-between gap-2">
         <div>
           <div className="text-xs font-semibold text-foreground">MCP &amp; Skill Catalog</div>
-          <div className="text-[11px] text-muted-foreground">
+          <div className="text-2xs text-muted-foreground">
             Well-known public servers. Availability is checked on the daemon host (binaries on
             PATH, environment variables). Secrets stay in your environment.
           </div>
@@ -91,7 +91,7 @@ export function CatalogPanel({ onClose }: { onClose: () => void }) {
                   </Button>
                 </div>
                 {open && (
-                  <dl className="grid grid-cols-[88px_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11.5px]">
+                  <dl className="grid grid-cols-[88px_minmax(0,1fr)] gap-x-3 gap-y-1 text-2xs">
                     {r.requires_bins.length > 0 && (
                       <>
                         <dt className="text-muted-foreground">Needs</dt>

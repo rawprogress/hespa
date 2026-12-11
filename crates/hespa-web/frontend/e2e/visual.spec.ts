@@ -62,7 +62,12 @@ function horizontalOverflow(page: Page): Promise<string[]> {
     if (document.documentElement.scrollWidth > vw + 1) {
       out.push(`document scrollWidth ${document.documentElement.scrollWidth} > ${vw}`);
     }
-    for (const el of Array.from(document.querySelectorAll("main button, main input, main select, main a[href]"))) {
+    for (const el of Array.from(document.querySelectorAll(
+        [
+          "main button, main input, main select, main a[href]",
+          ...["button", "input", "select", "a[href]"].map((t) => `[data-edge-panel][data-state="open"] ${t}`),
+        ].join(", ")
+      ))) {
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) continue;
       let limit = vw;
@@ -86,7 +91,10 @@ function horizontalOverflow(page: Page): Promise<string[]> {
 function unlabeledControls(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const out: string[] = [];
-    for (const el of Array.from(document.querySelectorAll<HTMLElement>("main input, main select, main textarea"))) {
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>(
+        "main input, main select, main textarea, " +
+          ["input", "select", "textarea"].map((t) => `[data-edge-panel][data-state="open"] ${t}`).join(", ")
+      ))) {
       if ((el as HTMLInputElement).type === "hidden" || el.offsetParent === null) continue;
       const named =
         el.getAttribute("aria-label") ||
@@ -142,6 +150,18 @@ async function fromPalette(page: Page, item: string): Promise<void> {
   await palette.getByRole("option", { name: item }).first().click();
 }
 
+/** Waits for finite enter animations (sheets slide, dialogs pop) so geometry is final. */
+function animationsSettled(page: Page): Promise<unknown> {
+  return page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => Number.isFinite(Number(a.effect?.getComputedTiming().endTime)))
+        .map((a) => a.finished.catch(() => undefined))
+    )
+  );
+}
+
 /** Controls inside `dialog` without an accessible name, and whether it sticks out of the viewport. */
 function dialogProblems(page: Page, title: RegExp): Promise<string[]> {
   return page.evaluate((source) => {
@@ -177,6 +197,7 @@ for (const theme of ["dark", "light"] as const) {
       await test.step(d.name, async () => {
         await d.open(page);
         await expect(page.getByRole("dialog", { name: d.title })).toBeVisible();
+        await animationsSettled(page);
         await attachScreenshot(page, testInfo, `dialog-${d.name}-${theme}.png`);
         expect(await dialogProblems(page, d.title), `${d.name}: dialog problems`).toEqual([]);
         await page.keyboard.press("Escape");
@@ -189,7 +210,8 @@ for (const theme of ["dark", "light"] as const) {
 test("knowledge: vault notes open read-only next to shared docs", async ({ page }) => {
   await useTheme(page, "dark");
   await page.goto("/knowledge");
-  const main = page.getByRole("main");
+  // Areas open in the right panel, next to the chat.
+  const main = page.getByRole("dialog", { name: "Docs", exact: true });
   await expect(main.getByText("api-conventions")).toBeVisible();
   // Vault notes are listed without the `vault:` prefix.
   const note = main.getByRole("button", { name: /Projects\/Rate limiter\.md/ });

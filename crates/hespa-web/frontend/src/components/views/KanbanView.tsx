@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bot as BotIcon,
@@ -49,6 +49,7 @@ import type {
   SessionPark,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useBoardDrag } from "@/lib/boardDrag";
 import {
   BoardSettingsDialog,
   EpicReportDialog,
@@ -60,12 +61,12 @@ import {
 const BOARD_COLUMNS: { id: KanbanStatus; label: string; dot: string }[] = [
   { id: "planned", label: "Planned", dot: "border border-dashed border-muted-foreground/70" },
   { id: "todo", label: "Todo", dot: "bg-muted-foreground/50" },
-  { id: "ready", label: "Ready", dot: "bg-sky-500" },
-  { id: "running", label: "Running", dot: "bg-amber-500" },
-  { id: "review", label: "Review", dot: "bg-violet-500" },
-  { id: "awaiting_ci", label: "Awaiting CI", dot: "bg-sky-500/60" },
+  { id: "ready", label: "Ready", dot: "bg-foreground/60" },
+  { id: "running", label: "Running", dot: "bg-signal" },
+  { id: "review", label: "Review", dot: "bg-warning" },
+  { id: "awaiting_ci", label: "Awaiting CI", dot: "bg-warning/50" },
   { id: "blocked", label: "Blocked", dot: "bg-destructive" },
-  { id: "done", label: "Done", dot: "bg-emerald-500" },
+  { id: "done", label: "Done", dot: "bg-success" },
 ];
 
 export function KanbanView() {
@@ -197,10 +198,37 @@ export function KanbanView() {
     });
   }, [kanbanTasks, kanbanBoardName]);
 
-  const visibleTasks = useMemo(
-    () => (kanbanBoardName ? kanbanTasks.filter((t) => t.board === kanbanBoardName) : kanbanTasks),
-    [kanbanTasks, kanbanBoardName]
-  );
+  // A card dropped on another column shows there right away; the override lapses once the
+  // daemon reports any status for it (or after a few seconds without an answer).
+  const [dropped, setDropped] = useState<Record<string, { from: KanbanStatus; to: KanbanStatus }>>({});
+  const visibleTasks = useMemo(() => {
+    const base = kanbanBoardName ? kanbanTasks.filter((t) => t.board === kanbanBoardName) : kanbanTasks;
+    if (Object.keys(dropped).length === 0) return base;
+    return base.map((t) => {
+      const d = dropped[t.id];
+      return d && t.status === d.from ? { ...t, status: d.to } : t;
+    });
+  }, [kanbanTasks, kanbanBoardName, dropped]);
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const drag = useBoardDrag(boardRef, (id, column) => {
+    const task = kanbanTasks.find((t) => t.id === id);
+    if (!task) return;
+    const to = column as KanbanStatus;
+    setDropped((d) => ({ ...d, [id]: { from: task.status, to } }));
+    sendFrame({ type: "update_kanban_task", task_id: id, status: to });
+    window.setTimeout(() => {
+      setDropped((d) => {
+        if (!(id in d)) return d;
+        const next = { ...d };
+        delete next[id];
+        return next;
+      });
+    }, 4000);
+  });
+  const { settle } = drag;
+  useLayoutEffect(() => {
+    settle();
+  }, [dropped, settle]);
 
   const taskMap = useMemo(() => {
     const m = new Map<string, KanbanTask>();
@@ -400,13 +428,13 @@ export function KanbanView() {
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 min-h-12 border-b border-border px-4 py-2 sm:px-6">
         <div className="flex flex-wrap items-center gap-2">
           <NativeSelect
             aria-label="Kanban board"
             value={kanbanBoardName}
             onChange={(e) => switchKanbanBoard(e.target.value)}
-            className="h-7 w-40 font-mono text-xs"
+            className="h-9 w-40 sm:h-7 sm:text-xs"
           >
             <option value="">All boards</option>
             {knownBoards.map((b) => (
@@ -415,7 +443,7 @@ export function KanbanView() {
               </option>
             ))}
           </NativeSelect>
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          <span className="text-xs text-muted-foreground tabular-nums">
             {visibleTasks.filter((t) => t.status !== "archived").length} tasks
           </span>
         </div>
@@ -501,7 +529,7 @@ export function KanbanView() {
 
       {/* Multi-Column Board */}
       <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden p-4 sm:p-5">
-        <div className="flex h-full min-w-max gap-3.5">
+        <div ref={boardRef} className="flex h-full min-w-max gap-3.5">
           {columns.map((col) => {
             const colTasks = visibleTasks.filter((t) => t.status === col.id);
             const planned = col.id === "planned";
@@ -509,37 +537,44 @@ export function KanbanView() {
               <div
                 key={col.id}
                 data-testid={`kanban-column-${col.id}`}
+                data-board-drop={col.id}
                 className={cn(
-                  "flex h-full w-[286px] shrink-0 flex-col rounded-xl border border-border bg-muted/30",
-                  planned && "border-dashed bg-transparent"
+                  "flex h-full w-[288px] shrink-0 flex-col rounded-xl bg-muted/50 ring-0 ring-signal/40 transition-[box-shadow,background-color] duration-150 dark:bg-muted/40",
+                  drag.dropTarget === col.id && drag.draggingId && "bg-signal/5 ring-2",
+                  planned && "border border-dashed border-border bg-transparent dark:bg-transparent"
                 )}
               >
-                <div className="flex items-center justify-between border-b border-border px-3 py-2.5">
+                <div className="flex items-center justify-between px-3 pb-1 pt-2.5">
                   <div className="flex items-center gap-2">
                     <span className={cn("h-2 w-2 rounded-full", col.dot)} />
-                    <span className="text-xs font-semibold text-foreground">{col.label}</span>
+                    <span className="text-sm font-medium text-foreground">{col.label}</span>
                   </div>
-                  <span className="rounded-md bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+                  <span className="px-1 text-xs text-subtle-foreground tabular-nums">
                     {colTasks.length}
                   </span>
                 </div>
 
-                <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5">
+                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
                   {colTasks.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-border/80 px-3 py-6 text-center text-xs text-muted-foreground">
+                    <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-xs text-subtle-foreground">
                       {planned ? "No planned tasks yet" : "Empty"}
                     </div>
                   ) : (
                     colTasks.map((task) => (
                       <div
                         key={task.id}
-                        onClick={() => openTaskDetail(task)}
+                        data-flip-key={task.id}
+                        onPointerDown={(e) => drag.onCardPointerDown(e, task.id, task.status)}
+                        onClick={() => {
+                          if (!drag.consumeClick()) openTaskDetail(task);
+                        }}
                         className={cn(
-                          "group cursor-pointer rounded-lg border border-border bg-card p-3 shadow-2xs transition-colors hover:border-ring/50 space-y-2",
+                          "group cursor-pointer space-y-2 rounded-lg border border-border bg-card p-3 shadow-xs transition-[border-color,box-shadow,opacity] duration-150 hover:border-border-strong hover:shadow-sm",
+                          drag.draggingId === task.id && "opacity-35",
                           planned && "border-dashed bg-card/60 shadow-none"
                         )}
                       >
-                        <div className="text-[13px] font-medium leading-snug text-foreground">
+                        <div className="text-sm font-medium leading-snug text-foreground">
                           {task.title}
                         </div>
                         {task.body && (
@@ -649,7 +684,7 @@ export function KanbanView() {
                               <Button
                                 variant="outline"
                                 size="xs"
-                                className="border-amber-500/40 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200"
+                                className="border-warning/30 bg-warning-soft text-warning hover:bg-warning-soft hover:text-warning"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   openTaskDetail(task, { focusReply: true });
@@ -664,9 +699,9 @@ export function KanbanView() {
                         {task.last_error && (
                           <div
                             className={cn(
-                              "rounded border px-2 py-1.5 text-[11px] leading-snug line-clamp-2 whitespace-pre-wrap break-words",
+                              "rounded border px-2 py-1.5 text-2xs leading-snug line-clamp-2 whitespace-pre-wrap break-words",
                               task.status === "blocked"
-                                ? "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                                ? "border-warning/30 bg-warning-soft text-warning "
                                 : "border-destructive/30 bg-destructive/10 font-mono text-destructive"
                             )}
                           >
@@ -795,7 +830,7 @@ export function KanbanView() {
                             )
                           }
                           className={cn(
-                            "rounded border px-2 py-0.5 text-[11px] cursor-pointer transition-colors",
+                            "rounded border px-2 py-0.5 text-2xs cursor-pointer transition-colors",
                             active
                               ? "border-primary bg-primary text-primary-foreground"
                               : "border-border bg-background text-muted-foreground hover:text-foreground"
@@ -919,7 +954,7 @@ export function KanbanView() {
                 </NativeSelect>
               </div>
             </div>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               Without auto-approve, the planned tasks wait in Planned until you approve the plan.
             </p>
             <div className="space-y-1">
@@ -1036,7 +1071,7 @@ export function KanbanView() {
                 <SheetTitle className="text-sm font-semibold text-foreground">
                   {selectedKanbanTask.task.title}
                 </SheetTitle>
-                <SheetDescription className="font-mono text-[11px] text-muted-foreground">
+                <SheetDescription className="font-mono text-2xs text-muted-foreground">
                   {selectedKanbanTask.task.board && selectedKanbanTask.task.board !== "default"
                     ? `${selectedKanbanTask.task.board} · `
                     : ""}
@@ -1048,10 +1083,10 @@ export function KanbanView() {
                 {(selectedKanbanTask.task.status === "blocked" ||
                   selectedKanbanTask.task.status === "review" ||
                   Boolean(selectedKanbanTask.task.last_error)) && (
-                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.08] p-3.5 space-y-3">
+                  <div className="rounded-xl border border-warning/30 bg-warning/[0.08] p-3.5 space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-warning">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
                         <span>
                           {selectedKanbanTask.task.status === "blocked"
                             ? "Needs Decision · Blocked"
@@ -1064,7 +1099,7 @@ export function KanbanView() {
                     </div>
 
                     {selectedKanbanTask.task.last_error ? (
-                      <div className="rounded-lg border border-amber-500/25 bg-background/85 px-3 py-2.5 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words select-text">
+                      <div className="rounded-lg border border-warning/30 bg-background/85 px-3 py-2.5 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words select-text">
                         {selectedKanbanTask.task.last_error}
                       </div>
                     ) : (
@@ -1078,7 +1113,7 @@ export function KanbanView() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label
                           htmlFor="kanban-answer-resume"
-                          className="text-[11px] font-medium uppercase tracking-wider text-amber-800/90 dark:text-amber-300/90"
+                          className="text-xs font-medium text-warning"
                         >
                           Answer &amp; Resume
                         </label>
@@ -1127,7 +1162,7 @@ export function KanbanView() {
                       />
 
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[10.5px] text-muted-foreground">
+                        <span className="font-mono text-2xs text-muted-foreground">
                           ⌘↵ to send &amp; resume
                         </span>
                         <Button
@@ -1145,7 +1180,7 @@ export function KanbanView() {
                 )}
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    <label className="text-xs font-medium text-muted-foreground">
                       Status
                     </label>
                     <NativeSelect
@@ -1163,7 +1198,7 @@ export function KanbanView() {
                     </NativeSelect>
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    <label className="text-xs font-medium text-muted-foreground">
                       Assignee
                     </label>
                     <NativeSelect
@@ -1187,7 +1222,7 @@ export function KanbanView() {
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  <label className="text-xs font-medium text-muted-foreground">
                     Cross-Engine Reviewer
                   </label>
                   <NativeSelect
@@ -1266,7 +1301,7 @@ export function KanbanView() {
 
                 {selectedKanbanTask.task.body && (
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    <div className="text-xs font-medium text-muted-foreground">
                       Description
                     </div>
                     <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs whitespace-pre-wrap break-words text-foreground">
@@ -1277,7 +1312,7 @@ export function KanbanView() {
 
                 {selectedKanbanTask.task.parent_ids.length > 0 && (
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    <div className="text-xs font-medium text-muted-foreground">
                       Parent Dependencies ({selectedKanbanTask.task.parent_ids.length})
                     </div>
                     <div className="flex flex-wrap gap-1.5">
@@ -1296,7 +1331,7 @@ export function KanbanView() {
                             {parent && (
                               <Badge
                                 variant={parent.status === "done" ? "success" : "warning"}
-                                className="px-1 py-0 text-[10px]"
+                                className="px-1 py-0 text-2xs"
                               >
                                 {parent.status}
                               </Badge>
@@ -1310,7 +1345,7 @@ export function KanbanView() {
 
                 {parkOf(selectedKanbanTask.task) && (
                   <div className="flex items-start gap-2 rounded-lg border border-border bg-card p-2.5 text-xs">
-                    <PauseCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <PauseCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
                     <div className="min-w-0">
                       <div className="font-medium text-foreground">
                         {parkStatusLine(parkOf(selectedKanbanTask.task)!)}
@@ -1324,7 +1359,7 @@ export function KanbanView() {
 
                 {selectedKanbanTask.task.quality_gate_cmd && (
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    <div className="text-xs font-medium text-muted-foreground">
                       Quality Gate
                     </div>
                     <pre className="rounded-lg border border-border bg-background p-2.5 font-mono text-xs text-foreground">
@@ -1335,7 +1370,7 @@ export function KanbanView() {
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    <div className="text-xs font-medium text-muted-foreground">
                       CI Completion Contract
                     </div>
                     {selectedTaskContract && (
@@ -1372,14 +1407,14 @@ export function KanbanView() {
                       </Button>
                     )}
                   </form>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-2xs text-muted-foreground">
                     Require passing GitHub branch-protection CI checks on{" "}
                     <code className="font-mono">owner/repo</code> before transitioning to Done.
                   </p>
                 </div>
 
                 <div className="space-y-2.5">
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                     <MessageSquare className="h-3.5 w-3.5" />
                     Comments ({selectedKanbanTask.comments.length})
                   </div>
@@ -1389,7 +1424,7 @@ export function KanbanView() {
                         key={c.id}
                         className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-1"
                       >
-                        <div className="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
+                        <div className="flex items-center justify-between font-mono text-2xs text-muted-foreground">
                           <span className="font-semibold text-foreground">{c.author}</span>
                           <span>{formatDateTime(c.created_at)}</span>
                         </div>
@@ -1482,7 +1517,7 @@ function EpicPlanBanner({
             {pending ? (
               <span className="font-medium text-foreground">
                 Plan pending approval ·{" "}
-                <span className="font-mono tabular-nums">
+                <span className="tabular-nums">
                   {count} {count === 1 ? "task" : "tasks"}
                 </span>
               </span>
@@ -1498,7 +1533,7 @@ function EpicPlanBanner({
           </div>
           {plan.feedback && (
             <div
-              className="truncate text-[11px] text-muted-foreground"
+              className="truncate text-2xs text-muted-foreground"
               title={plan.feedback}
             >
               Last feedback: {plan.feedback}

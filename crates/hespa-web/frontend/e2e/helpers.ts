@@ -1,40 +1,44 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, type HespaDaemon } from "./fixtures";
 
-/** Tailwind `lg` breakpoint: below it the sidebar lives in a sheet behind a menu button. */
-const LG_BREAKPOINT = 1024;
-
-export function isNarrow(page: Page): boolean {
-  return (page.viewportSize()?.width ?? LG_BREAKPOINT) < LG_BREAKPOINT;
-}
-
-/** The workspace sidebar, opening the mobile navigation sheet first when needed. */
+/**
+ * The navigation panel, opened from its top-bar trigger. Tests start with a fresh layout, so
+ * it floats over the chat as a dialog (desktop) or a sheet (phones).
+ */
 export async function openSidebar(page: Page): Promise<Locator> {
-  if (isNarrow(page)) {
-    await page.getByRole("button", { name: "Open navigation" }).click();
-    const sheet = page.getByRole("dialog", { name: "Workspace Navigation" });
-    await expect(sheet).toBeVisible();
-    return sheet;
+  const panel = page.getByRole("dialog", { name: "Workspace navigation" });
+  // On phones an open area covers the whole screen (top bar included): close it first.
+  const area = page.locator('[data-edge-panel="right"][data-state="open"]:not([data-docked])');
+  if (await area.isVisible()) {
+    await area.getByRole("button", { name: "Close panel" }).click();
+    await expect(area).toBeHidden();
   }
-  return page.getByRole("complementary", { name: "Workspace navigation" });
+  if (!(await panel.isVisible())) {
+    await page.getByRole("button", { name: "Navigation", exact: true }).click();
+  }
+  await expect(panel).toBeVisible();
+  return panel;
 }
 
-/** Clicks a workspace view ("Kanban", "Needs you", …) in the sidebar. */
+/** A workspace area (Memory, Kanban, …): it opens in the right panel, next to the chat. */
+export function areaPanel(page: Page, title: string): Locator {
+  return page.getByRole("dialog", { name: title, exact: true });
+}
+
+/** Clicks a workspace view ("Kanban", "Needs you", …) in the navigation panel. */
 export async function openView(page: Page, name: string): Promise<void> {
-  const sidebar = await openSidebar(page);
-  await sidebar.getByRole("navigation", { name: "Workspace views" }).getByRole("button", { name, exact: true }).click();
-  if (isNarrow(page)) {
-    await expect(page.getByRole("dialog", { name: "Workspace Navigation" })).toBeHidden();
-  }
+  const nav = await openSidebar(page);
+  await nav.getByRole("navigation", { name: "Workspace views" }).getByRole("button", { name, exact: true }).click();
+  // Navigating closes the navigation; the area opens in the right panel.
+  await expect(nav).toBeHidden();
+  await expect(areaPanel(page, name)).toBeVisible();
 }
 
-/** Opens the (only) bot's main thread from the sidebar. */
+/** Opens the (only) bot's main thread from the navigation panel. */
 export async function openMainThread(page: Page, bot: string): Promise<void> {
-  const sidebar = await openSidebar(page);
-  await sidebar.getByRole("button", { name: "Main", exact: true }).click();
-  if (isNarrow(page)) {
-    await expect(page.getByRole("dialog", { name: "Workspace Navigation" })).toBeHidden();
-  }
+  const nav = await openSidebar(page);
+  await nav.getByRole("button", { name: "Main", exact: true }).click();
+  await expect(nav).toBeHidden();
   // The "<bot> / Main" heading only shows while a thread is empty; the composer is
   // what tells the chat view is up.
   await expect(page).toHaveURL(new RegExp(`/b/${bot}(/|$)`));

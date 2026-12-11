@@ -22,6 +22,9 @@ export default defineConfig({
     ? [["github"], ["list"], ["html", { open: "never", outputFolder: "playwright-report" }]]
     : [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]],
   use: {
+    // The UI's motion collapses to short fades under reduced motion, so tests never wait
+    // on springs or slides.
+    reducedMotion: "reduce",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "off",

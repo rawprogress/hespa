@@ -51,13 +51,13 @@ export const FileDiffView = React.memo(function FileDiffView({
   return (
     <div className="space-y-1">
       {showHeading && (
-        <div className="flex min-w-0 items-center gap-2 font-mono text-[11px] font-medium text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-2 font-mono text-2xs text-muted-foreground">
           <span className="min-w-0 truncate">{diffHeading(diff)}</span>
-          <span className="shrink-0 tabular-nums text-emerald-600 dark:text-emerald-400">+{stats.add}</span>
+          <span className="shrink-0 tabular-nums text-success">+{stats.add}</span>
           <span className="shrink-0 tabular-nums text-destructive">-{stats.del}</span>
         </div>
       )}
-      <div className="diff-block" data-testid="diff-block">
+      <div className="diff-block hespa-reveal" data-testid="diff-block">
         {diff.lines.length === 0 ? (
           <div className="diff-line ctx">
             <span className="diff-sign"> </span>
@@ -69,7 +69,7 @@ export const FileDiffView = React.memo(function FileDiffView({
         {hidden > 0 && (
           <button
             type="button"
-            className="w-full cursor-pointer border-t border-border px-2.5 py-1 text-left font-sans text-[11px] text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+            className="w-full cursor-pointer border-t border-border px-2.5 py-1 text-left font-sans text-2xs text-muted-foreground hover:bg-accent/50 hover:text-foreground"
             onClick={() => setExpanded(true)}
           >
             Show all {diff.lines.length} lines ({hidden} more)
