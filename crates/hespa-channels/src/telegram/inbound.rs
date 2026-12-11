@@ -88,7 +88,29 @@ impl BridgeState {
         }
     }
 
-    pub(super) async fn handle_message(&mut self, msg: TgMessage) {
+    /// Whether a message addresses this bot: it replies to one of the bot's messages,
+    /// mentions its `@username` or starts with an `@bot` prefix naming a Hespa bot.
+    pub(super) fn addresses_bot(&self, msg: &TgMessage) -> bool {
+        let replied_to_bot = msg
+            .reply_to_message
+            .as_ref()
+            .and_then(|r| r.from.as_ref())
+            .zip(self.api.bot_user_id())
+            .is_some_and(|(author, bot_id)| author.id == bot_id);
+        let body = msg
+            .text
+            .as_deref()
+            .or(msg.caption.as_deref())
+            .unwrap_or_default();
+        replied_to_bot
+            || self
+                .bot_username
+                .as_deref()
+                .is_some_and(|u| contains_mention(body, &format!("@{u}")))
+            || addresses_hespa_bot(body, &self.bots)
+    }
+
+    pub(super) async fn handle_message(&mut self, mut msg: TgMessage) {
         let chat_id = msg.chat.id;
         if !self.check_authorized(chat_id) {
             self.request_dm_pairing(&msg.chat).await;
@@ -102,11 +124,48 @@ impl BridgeState {
             return;
         }
         let sender = msg.from.as_ref().map(|u| u.id.to_string());
-        self.router
-            .note_sender(&chat_id.to_string(), sender.as_deref());
         self.platform_status.note_inbound();
-        if let Some(message_id) = msg.message_id {
-            self.last_inbound_message.insert(chat_id, message_id);
+        // Mention gating: in groups only messages addressing the bot (and commands) count.
+        let is_dm = msg
+            .chat
+            .chat_type
+            .as_deref()
+            .map_or(chat_id > 0, |t| t.eq_ignore_ascii_case("private"));
+        let gated = self.router.mention_gate_blocks(
+            &chat_id.to_string(),
+            sender.as_deref(),
+            is_dm,
+            self.addresses_bot(&msg),
+        );
+        // Commands and answers to open prompts still count; media and other text do not.
+        if gated && msg.text.is_none() {
+            debug!(
+                chat_id,
+                "ignoring a group message that does not address the bot"
+            );
+            return;
+        }
+        if let Some(username) = self.bot_username.as_deref() {
+            let mention = format!("@{username}");
+            msg.text = msg
+                .text
+                .map(|t| strip_leading_mention(&t, &mention).to_owned());
+            msg.caption = msg
+                .caption
+                .map(|c| strip_leading_mention(&c, &mention).to_owned());
+        }
+        // Chatter that is only let through to answer a prompt must not become the routed
+        // sender or the message a reply quotes.
+        let is_command = msg
+            .text
+            .as_deref()
+            .is_some_and(|t| t.trim_start().starts_with('/'));
+        if !gated || is_command {
+            self.router
+                .note_sender(&chat_id.to_string(), sender.as_deref());
+            if let Some(message_id) = msg.message_id {
+                self.last_inbound_message.insert(chat_id, message_id);
+            }
         }
 
         // Photo message
@@ -195,6 +254,13 @@ impl BridgeState {
 
         let reply_to = msg.reply_to_message.as_ref().map(|r| r.message_id);
         if self.try_answer_prompt(chat_id, reply_to, &text).await {
+            return;
+        }
+        if gated {
+            debug!(
+                chat_id,
+                "ignoring a group message that does not address the bot"
+            );
             return;
         }
         // Replying to an earlier message quotes it, so the agent knows what is meant.
@@ -402,6 +468,10 @@ impl BridgeState {
                 {
                     self.refresh_prompt_message(&request_id).await;
                 }
+            }
+            BridgeInternal::BotUsername(username) => {
+                debug!(%username, "Telegram bot identity known");
+                self.bot_username = Some(username);
             }
             BridgeInternal::DeadLetter(dead) => {
                 warn!(

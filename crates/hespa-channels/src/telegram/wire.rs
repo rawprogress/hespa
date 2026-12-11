@@ -61,6 +61,9 @@ pub(super) struct TgMessage {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct TgReplyRef {
     pub(super) message_id: i64,
+    /// Author of the replied-to message (mention gating: replies to the bot address it).
+    #[serde(default)]
+    pub(super) from: Option<TgUser>,
     #[serde(default)]
     pub(super) text: Option<String>,
     #[serde(default)]

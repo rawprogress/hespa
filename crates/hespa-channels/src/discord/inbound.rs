@@ -17,11 +17,28 @@ impl DiscordBridgeState {
             warn!(channel_id = %msg.channel_id, "rejected Discord message from a user not in allowed_user_ids");
             return;
         }
+        self.platform_status.note_inbound();
+        // Mention gating: in server channels only messages addressing the bot (and
+        // commands) count.
+        let addressed = msg.addressed || addresses_hespa_bot(&msg.content, &self.bots);
+        let gated = self.router.mention_gate_blocks(
+            msg.channel_id.trim(),
+            Some(&msg.author.id),
+            msg.guild_id.is_none(),
+            addressed,
+        );
+        // Commands and answers to open prompts still count; attachments and other text do not.
+        if gated && !msg.attachments.is_empty() {
+            debug!(channel_id = %msg.channel_id, "ignoring a server message that does not address the bot");
+            return;
+        }
         self.channel_is_dm
             .insert(msg.channel_id.trim().to_owned(), msg.guild_id.is_none());
-        self.router
-            .note_sender(msg.channel_id.trim(), Some(&msg.author.id));
-        self.platform_status.note_inbound();
+        // Chatter only let through to answer a prompt must not become the routed sender.
+        if !gated || msg.content.trim_start().starts_with('/') {
+            self.router
+                .note_sender(msg.channel_id.trim(), Some(&msg.author.id));
+        }
         if msg.guild_id.is_none() {
             self.continuity
                 .note_dm_user(msg.channel_id.trim(), &msg.author.id);
@@ -57,6 +74,10 @@ impl DiscordBridgeState {
             .try_answer_prompt(&msg.channel_id, reply_to, trimmed)
             .await
         {
+            return;
+        }
+        if gated {
+            debug!(channel_id = %msg.channel_id, "ignoring a server message that does not address the bot");
             return;
         }
 

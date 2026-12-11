@@ -18,6 +18,7 @@ impl SlackBridgeState {
             bots_loaded: false,
             daemon_info: None,
             bots: Vec::new(),
+            engaged_threads: HashSet::new(),
             sessions_by_bot: HashMap::new(),
             subscribed_sessions: HashSet::new(),
             session_last_seq: HashMap::new(),

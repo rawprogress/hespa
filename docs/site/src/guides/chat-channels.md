@@ -187,6 +187,35 @@ Ids are user ids (a DM matches its user) or chat / channel ids.
   conversation started in Telegram and continued in Slack answers in Slack only (see
   [Where replies go](#where-replies-go)).
 
+## Group chats
+
+In group chats, channels and shared rooms a bot only reacts to messages that address it:
+
+- a mention of the bot account (Telegram `@your_bot`, Discord and Slack `@app` tags, a
+  Matrix mention or pill, a Signal @-mention),
+- a reply to one of the bot's messages (Slack: any message in a thread the bot was
+  mentioned in or started),
+- an `@bot` prefix naming one of your Hespa bots (`@coder run the tests`),
+- a command (`/stop`, `/needs`, …) or an answer to an open question or permission prompt.
+
+Everything else in the chat is ignored, so the bot does not answer every message between
+people. Direct messages are never gated, and `allowed_user_ids` still applies on top. A
+leading mention of the bot is stripped before the message reaches the session. To let a
+bot read every message of a group again, set `require_mention = false` on a
+[route](#routes) for that chat (optionally only for one `user`):
+
+```toml
+[[routes]]
+channel = "telegram"
+chat = "-1001234567890"
+require_mention = false
+```
+
+Telegram bots need group privacy turned off in BotFather (or admin rights) to see messages
+that do not mention them; with privacy on, Telegram itself only delivers mentions, replies
+and commands. That is enough for mention gating; turn privacy off only for chats with
+`require_mention = false`.
+
 ## Routes
 
 `[[routes]]` in `config.toml` decide which bot (and thread) answers plain messages in a
@@ -200,6 +229,7 @@ bot = "research"
 session = "main"            # optional: main, a thread title or a session id
 inbox = true                # push Inbox items into this chat
 mirror = true               # also get replies of turns started elsewhere (TUI, Web, CLI, other chats)
+require_mention = false     # react to every group message, not only mentions and replies (default true)
 
 [[routes]]
 channel = "slack"
@@ -211,7 +241,8 @@ bot = "coder"
 An `@bot` prefix still wins over a route, and a user-specific route beats a chat-wide one.
 Inbox pushes go to direct-message chats (Telegram private chats, Slack `D…` channels,
 Discord DMs) unless routes mark chats with `inbox = true`; then they go only to those chats.
-A route with only `channel`, `chat` and `mirror = true` changes nothing but the mirroring.
+A route with only `channel`, `chat` and `mirror = true` changes nothing but the mirroring;
+the same holds for `require_mention` (see [Group chats](#group-chats)).
 Routines can also send to a specific chat with `--to telegram:<chat_id>` (see
 [Reminders and routines](reminders-and-routines.md#delivery)).
 

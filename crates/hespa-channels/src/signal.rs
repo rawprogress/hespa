@@ -867,6 +867,9 @@ fn parse_receive(params: &Value, ctx: &ParseCtx) -> Option<InboundMessage> {
     } else {
         apply_mentions(raw, mentions, &ctx.account)
     };
+    let mentions_account = mentions.iter().any(|m| {
+        non_empty_str(m, "number").map(normalize_number).as_deref() == Some(ctx.account.as_str())
+    });
 
     let media: Vec<InboundMedia> = data
         .get("attachments")
@@ -930,6 +933,11 @@ fn parse_receive(params: &Value, ctx: &ParseCtx) -> Option<InboundMessage> {
         is_dm,
         text,
         media,
+        // A mention of the bridge's account or a quote of one of its messages.
+        addressed: mentions_account
+            || reply_to_ref
+                .as_deref()
+                .is_some_and(|r| r.starts_with(&format!("{}:", ctx.account))),
         message_ref,
         reply_to_ref,
         ..InboundMessage::default()

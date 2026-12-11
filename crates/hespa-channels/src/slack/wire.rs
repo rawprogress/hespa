@@ -23,6 +23,9 @@ pub struct SlackInboundMessage {
     pub thread_ts: Option<String>,
     /// Audio files shared with the message (transcribed by the shared voice module).
     pub audio_files: Vec<SlackInboundFile>,
+    /// The message addresses the bot: an `app_mention`, a `<@bot>` mention or a reply in a
+    /// thread the bot started (mention gating in channels).
+    pub addressed: bool,
 }
 
 /// An audio file attached to an inbound Slack message.
@@ -153,6 +156,27 @@ pub(super) fn parse_events_api_payload(payload: &Value) -> Option<SlackInboundMe
 
     let audio_files = parse_audio_files(event);
 
+    // The bot's own user id comes with every Events API envelope (`authorizations`).
+    let bot_user_id = payload
+        .get("authorizations")
+        .and_then(Value::as_array)
+        .and_then(|auths| {
+            auths
+                .iter()
+                .find(|a| a.get("is_bot").and_then(Value::as_bool) == Some(true))
+                .or_else(|| auths.first())
+        })
+        .and_then(|a| a.get("user_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let addressed = event_type == "app_mention"
+        || bot_user_id.is_some_and(|bot| {
+            text.contains(&format!("<@{bot}>"))
+                || text.contains(&format!("<@{bot}|"))
+                || event.get("parent_user_id").and_then(Value::as_str) == Some(bot)
+        });
+
     Some(SlackInboundMessage {
         channel_id,
         channel_type,
@@ -161,6 +185,7 @@ pub(super) fn parse_events_api_payload(payload: &Value) -> Option<SlackInboundMe
         ts,
         thread_ts,
         audio_files,
+        addressed,
     })
 }
 

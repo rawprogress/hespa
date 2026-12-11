@@ -65,6 +65,12 @@ pub struct ChannelRoute {
     /// message that started it came from.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mirror: bool,
+    /// Group chats only: the bot reacts only to messages that mention it, reply to one of
+    /// its messages or start with an `@bot` prefix (default `true`). `false` lets every
+    /// (allowed) message in the chat reach the bot. Direct messages are never gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub require_mention: Option<bool>,
 }
 
 impl ChannelRoute {
@@ -120,6 +126,29 @@ pub fn route_mirrors(routes: &[ChannelRoute], channel: ChannelKind, chat: &str) 
     routes
         .iter()
         .any(|r| r.mirror && r.matches_chat(channel, chat))
+}
+
+/// Whether a group-chat message from `user` in `chat` must mention the bot to reach it
+/// (`require_mention`; a user-specific route wins over a chat-wide one). Defaults to `true`.
+pub fn mention_required(
+    routes: &[ChannelRoute],
+    channel: ChannelKind,
+    chat: &str,
+    user: Option<&str>,
+) -> bool {
+    let candidates = || {
+        routes
+            .iter()
+            .filter(move |r| r.matches_chat(channel, chat) && r.require_mention.is_some())
+    };
+    let user_specific = user
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .and_then(|u| candidates().find(|r| r.user.as_deref().map(str::trim) == Some(u)));
+    user_specific
+        .or_else(|| candidates().find(|r| r.user.is_none()))
+        .and_then(|r| r.require_mention)
+        .unwrap_or(true)
 }
 
 /// Routes that belong to `channel`.
@@ -374,7 +403,59 @@ mod tests {
             session: None,
             inbox,
             mirror: false,
+            require_mention: None,
         }
+    }
+
+    #[test]
+    fn mention_is_required_in_groups_unless_a_route_opts_out() {
+        let mut routes = vec![route("-100", None, Some("ops"), false)];
+        assert!(mention_required(
+            &routes,
+            ChannelKind::Telegram,
+            "-100",
+            None
+        ));
+        routes[0].require_mention = Some(false);
+        assert!(!mention_required(
+            &routes,
+            ChannelKind::Telegram,
+            "-100",
+            Some("7")
+        ));
+        assert!(mention_required(
+            &routes,
+            ChannelKind::Telegram,
+            "-200",
+            None
+        ));
+        assert!(mention_required(&routes, ChannelKind::Slack, "-100", None));
+        // A user-specific route wins over the chat-wide one.
+        let mut alice = route("-100", Some("7"), None, false);
+        alice.require_mention = Some(true);
+        routes.push(alice);
+        assert!(mention_required(
+            &routes,
+            ChannelKind::Telegram,
+            "-100",
+            Some("7")
+        ));
+        assert!(!mention_required(
+            &routes,
+            ChannelKind::Telegram,
+            "-100",
+            Some("8")
+        ));
+        // `require_mention` alone (no bot / session) is a valid route.
+        let parsed: ChannelRoute =
+            toml::from_str("channel = \"discord\"\nchat = \"42\"\nrequire_mention = false\n")
+                .unwrap();
+        assert!(!mention_required(
+            &[parsed],
+            ChannelKind::Discord,
+            "42",
+            None
+        ));
     }
 
     #[test]

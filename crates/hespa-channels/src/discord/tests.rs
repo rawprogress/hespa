@@ -432,6 +432,9 @@ async fn message_routing_commands_and_assistant_reply_end_to_end() {
             },
             content: "@coder hello".to_owned(),
             message_reference: None,
+            mentions: Vec::new(),
+            referenced_message: None,
+            addressed: false,
             attachments: Vec::new(),
         })
         .await;
@@ -451,6 +454,9 @@ async fn message_routing_commands_and_assistant_reply_end_to_end() {
             },
             content: "@coder run tests".to_owned(),
             message_reference: None,
+            mentions: Vec::new(),
+            referenced_message: None,
+            addressed: false,
             attachments: Vec::new(),
         })
         .await;
@@ -506,6 +512,9 @@ async fn message_routing_commands_and_assistant_reply_end_to_end() {
             },
             content: "/thread @coder Sprint review".to_owned(),
             message_reference: None,
+            mentions: Vec::new(),
+            referenced_message: None,
+            addressed: false,
             attachments: Vec::new(),
         })
         .await;
@@ -528,6 +537,9 @@ async fn message_routing_commands_and_assistant_reply_end_to_end() {
             },
             content: "/bots".to_owned(),
             message_reference: None,
+            mentions: Vec::new(),
+            referenced_message: None,
+            addressed: false,
             attachments: Vec::new(),
         })
         .await;
@@ -622,6 +634,9 @@ async fn new_chat_commands_update_bot_recall_memory_and_enforce_allowlist() {
         },
         content: content.to_owned(),
         message_reference: None,
+        mentions: Vec::new(),
+        referenced_message: None,
+        addressed: false,
         attachments: Vec::new(),
     };
 
@@ -863,6 +878,9 @@ async fn v5_power_commands_deliverables_and_save_upload_work_end_to_end() {
         },
         content: content.to_owned(),
         message_reference: None,
+        mentions: Vec::new(),
+        referenced_message: None,
+        addressed: false,
         attachments: Vec::new(),
     };
 
@@ -1205,6 +1223,9 @@ async fn inbound_discord_attachments_parse_enforce_size_cap_and_dispatch() {
             },
             content: String::new(),
             message_reference: None,
+            mentions: Vec::new(),
+            referenced_message: None,
+            addressed: false,
             attachments: vec![DiscordAttachment {
                 id: "att_big".to_owned(),
                 filename: "video.mp4".to_owned(),
@@ -1620,6 +1641,9 @@ async fn discord_dm_pairing_stays_fail_closed_until_approved_and_adds_live_allow
         },
         content: "check status".to_owned(),
         message_reference: None,
+        mentions: Vec::new(),
+        referenced_message: None,
+        addressed: false,
         attachments: Vec::new(),
     };
 
@@ -1878,6 +1902,9 @@ fn dc_msg(
         message_reference: reply_to.map(|id| DiscordMessageReference {
             message_id: Some(id.to_owned()),
         }),
+        mentions: Vec::new(),
+        referenced_message: None,
+        addressed: false,
         attachments: Vec::new(),
     }
 }
@@ -2275,6 +2302,9 @@ fn dc_text(
         },
         content: text.to_owned(),
         message_reference: None,
+        mentions: Vec::new(),
+        referenced_message: None,
+        addressed: false,
         attachments: Vec::new(),
     }
 }
@@ -2313,6 +2343,11 @@ async fn discord_routes_pick_bot_per_channel_user_and_pin_sessions() {
             false,
         ),
         route(dc, "100", Some("u7"), Some("ops"), Some("main"), false),
+        // Routing is under test here, not mention gating.
+        ChannelRoute {
+            require_mention: Some(false),
+            ..route(dc, "100", None, None, None, false)
+        },
     ]);
     state.connected = true;
     let mut mains = HashMap::new();
@@ -2612,6 +2647,7 @@ async fn discord_replies_follow_the_origin_of_each_turn() {
         let (state, mut ws_out_rx, mut out_rx) = dc_route_state(&["100"], false);
         let mut mirror_route = route(ChannelKind::Discord, "100", None, None, None, false);
         mirror_route.mirror = mirror;
+        mirror_route.require_mention = Some(false);
         let mut state = state.with_routes(vec![mirror_route]);
         state.connected = true;
         let b = bot("coder");
@@ -2678,4 +2714,93 @@ async fn discord_replies_follow_the_origin_of_each_turn() {
             .await;
         assert_eq!(replies(&mut out_rx), usize::from(mirror));
     }
+}
+
+#[tokio::test]
+async fn server_messages_reach_the_bot_only_when_they_address_it() {
+    use crate::common::route_fixtures::{bot, route, session};
+    // Parsing: a mention, a `<@id>` tag or a reply to the bot addresses it; the leading tag
+    // is stripped.
+    let frame = |content: &str, extra: Value| {
+        let mut d = json!({
+            "id": "m1", "channel_id": "100", "guild_id": "g1",
+            "author": { "id": "u8", "username": "alice", "bot": false },
+            "content": content
+        });
+        if let (Some(d), Some(extra)) = (d.as_object_mut(), extra.as_object()) {
+            d.extend(extra.clone());
+        }
+        json!({ "op": 0, "t": "MESSAGE_CREATE", "d": d }).to_string()
+    };
+    let parse = |f: String| parse_gateway_message_create(&f, Some("999")).expect("parse");
+    assert!(!parse(frame("lunch?", json!({}))).addressed);
+    let tagged = parse(frame("<@!999> run the tests", json!({})));
+    assert!(tagged.addressed);
+    assert_eq!(tagged.content, "run the tests");
+    assert!(
+        parse(frame(
+            "hey",
+            json!({ "mentions": [{ "id": "999", "username": "hespa", "bot": true }] })
+        ))
+        .addressed
+    );
+    assert!(
+        parse(frame(
+            "and the linter",
+            json!({ "referenced_message": { "author": { "id": "999", "username": "hespa", "bot": true } } })
+        ))
+        .addressed
+    );
+
+    let (state, mut ws_out_rx, _out_rx) = dc_route_state(&["100", "200"], false);
+    let mut state = state;
+    state.connected = true;
+    let b = bot("coder");
+    let main = session(b.id, "main", "Main");
+    state
+        .handle_server_frame(ServerFrame::BotCreated {
+            bot: b,
+            main_session: main,
+        })
+        .await;
+    state.bots_loaded = true;
+    while ws_out_rx.try_recv().is_ok() {}
+    let sent = |rx: &mut mpsc::Receiver<ClientFrame>| -> Vec<String> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|f| match f {
+                ClientFrame::SendMessage { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Server chatter is ignored; DMs (no guild) are never gated.
+    state
+        .handle_discord_message(dc_text("100", Some("g1"), "u8", "lunch?"))
+        .await;
+    assert!(sent(&mut ws_out_rx).is_empty());
+    state
+        .handle_discord_message(dc_text("200", None, "u8", "direct"))
+        .await;
+    assert_eq!(sent(&mut ws_out_rx), ["direct"]);
+    state
+        .handle_discord_message(DiscordMessageCreate {
+            addressed: true,
+            ..dc_text("100", Some("g1"), "u8", "run the tests")
+        })
+        .await;
+    state
+        .handle_discord_message(dc_text("100", Some("g1"), "u8", "@coder deploy"))
+        .await;
+    assert_eq!(sent(&mut ws_out_rx), ["run the tests", "deploy"]);
+
+    // `require_mention = false` opens the channel again.
+    let mut state = state.with_routes(vec![ChannelRoute {
+        require_mention: Some(false),
+        ..route(ChannelKind::Discord, "100", None, None, None, false)
+    }]);
+    state
+        .handle_discord_message(dc_text("100", Some("g1"), "u8", "lunch?"))
+        .await;
+    assert_eq!(sent(&mut ws_out_rx), ["lunch?"]);
 }

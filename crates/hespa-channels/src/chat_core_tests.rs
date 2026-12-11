@@ -168,12 +168,14 @@ impl Harness {
     }
 }
 
+/// A message from Alice that addresses the bot (mention gating is tested separately).
 fn msg(chat: &str, text: &str) -> InboundMessage {
     InboundMessage {
         chat: chat.to_owned(),
         sender: Some("@alice:example.org".to_owned()),
         is_dm: chat == DM,
         text: text.to_owned(),
+        addressed: true,
         ..InboundMessage::default()
     }
 }
@@ -1286,9 +1288,14 @@ async fn sender_chunks_queues_failures_and_reports_dead_letters() {
     assert_eq!(resent[0].text, "retry me");
     assert_eq!(resent[0].title.as_deref(), Some("Subject"));
     assert_eq!(resent[0].kind, MessageKind::Prompt);
+    // `Sent` events (mention gating bookkeeping) are interleaved; skip them.
+    let mut next_event = || {
+        std::iter::from_fn(|| internal_rx.try_recv().ok())
+            .find(|ev| !matches!(ev, Internal::Sent { .. }))
+    };
     assert!(matches!(
-        internal_rx.try_recv(),
-        Ok(Internal::PromptSent { request_id, .. }) if request_id == "req-9"
+        next_event(),
+        Some(Internal::PromptSent { request_id, .. }) if request_id == "req-9"
     ));
 
     // Exhausted retry window: a dead letter goes back to the core.
@@ -1313,7 +1320,7 @@ async fn sender_chunks_queues_failures_and_reports_dead_letters() {
         now_epoch_secs() + 3_600,
     )
     .await;
-    let Ok(Internal::DeadLetter(dead)) = internal_rx.try_recv() else {
+    let Some(Internal::DeadLetter(dead)) = next_event() else {
         panic!("expected a dead letter");
     };
     let mut h = harness();
@@ -1708,4 +1715,72 @@ async fn a_chat_turn_keeps_its_chat_when_a_local_message_is_queued_behind_it() {
         .handle_session_event(turn_complete(sid, 11, Some("Local answer.")))
         .await;
     assert!(h.texts().is_empty());
+}
+
+// ---------------------------------------------------------------- mention gating
+
+/// A group message from Alice that does not address the bot.
+fn chatter(chat: &str, text: &str) -> InboundMessage {
+    InboundMessage {
+        addressed: false,
+        ..msg(chat, text)
+    }
+}
+
+#[tokio::test]
+async fn group_messages_must_address_the_bot_unless_a_route_opts_out() {
+    let mut h = harness();
+    h.connect().await;
+    let _ = h.frames();
+
+    // Plain group chatter is ignored; DMs are never gated.
+    h.inbound(chatter(GROUP, "lunch at noon?")).await;
+    assert!(sent_messages(&h.frames()).is_empty());
+    h.inbound(chatter(DM, "direct question")).await;
+    assert_eq!(sent_messages(&h.frames()).len(), 1);
+
+    // A mention (set by the transport), an `@bot` prefix or a reply to one of the
+    // bridge's messages addresses it.
+    h.inbound(msg(GROUP, "mentioned")).await;
+    h.inbound(chatter(GROUP, "@coder prefixed")).await;
+    h.state
+        .handle_internal(Internal::Sent {
+            message_ref: "$bot-reply".to_owned(),
+        })
+        .await;
+    h.inbound(InboundMessage {
+        reply_to_ref: Some("$bot-reply".to_owned()),
+        ..chatter(GROUP, "a reply to the bot")
+    })
+    .await;
+    h.inbound(InboundMessage {
+        reply_to_ref: Some("$someone-else".to_owned()),
+        ..chatter(GROUP, "a reply to a human")
+    })
+    .await;
+    let texts: Vec<String> = sent_messages(&h.frames())
+        .into_iter()
+        .map(|(_, t, _)| t)
+        .collect();
+    assert_eq!(texts, ["mentioned", "prefixed", "a reply to the bot"]);
+
+    // Commands still work in groups without a mention.
+    while h.out_rx.try_recv().is_ok() {}
+    h.inbound(chatter(GROUP, "/help")).await;
+    assert!(
+        std::iter::from_fn(|| h.out_rx.try_recv().ok())
+            .any(|job| matches!(job, OutJob::Text { ref target, .. } if target.chat == GROUP))
+    );
+
+    // `require_mention = false` lets every group message through.
+    let mut h = harness_with(caps(), |cfg| {
+        cfg.routes = vec![ChannelRoute {
+            require_mention: Some(false),
+            ..route_fixtures::route(ChannelKind::Matrix, GROUP, None, None, None, false)
+        }];
+    });
+    h.connect().await;
+    let _ = h.frames();
+    h.inbound(chatter(GROUP, "lunch at noon?")).await;
+    assert_eq!(sent_messages(&h.frames()).len(), 1);
 }

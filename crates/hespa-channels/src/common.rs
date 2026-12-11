@@ -10,7 +10,7 @@ use hespa_proto::{
     DEFAULT_LOOP_MAX_TICKS, DeliverableFile, EventPayload, ExportFormat, GoalActionKind,
     GoalContract, GoalStatus, HandoffTarget, KanbanStatus, KanbanTask, LoopActionKind,
     PermissionMode, ReasoningEffort, RecalledFact, Session, SessionGoal, SessionKind, SessionLoop,
-    inbox_route_chats, resolve_route, route_mirrors,
+    inbox_route_chats, mention_required, resolve_route, route_mirrors,
 };
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -217,6 +217,59 @@ pub(crate) fn parse_bot_routing<'a>(text: &'a str, default_bot: &'a str) -> (&'a
         }
     }
     (default_bot, trimmed)
+}
+
+/// Whether `text` starts with an `@name` prefix naming one of `bots` (or a hub
+/// `@bot@host` target): such a message addresses Hespa explicitly (mention gating).
+#[must_use]
+pub(crate) fn addresses_hespa_bot(text: &str, bots: &[Bot]) -> bool {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('@') {
+        return false;
+    }
+    let (name, _) = parse_bot_routing(trimmed, "");
+    !name.is_empty()
+        && (hub_target(name).is_some() || bots.iter().any(|b| b.name.eq_ignore_ascii_case(name)))
+}
+
+/// Removes a leading platform mention of the bot (`@hespa_bot`, `<@U123>`, …) and the
+/// separator after it, so the rest routes like a plain message. Returns `text` unchanged
+/// when it does not start with `mention` (compared case-insensitively).
+#[must_use]
+pub(crate) fn strip_leading_mention<'a>(text: &'a str, mention: &str) -> &'a str {
+    let trimmed = text.trim_start();
+    let Some(head) = trimmed.get(..mention.len()) else {
+        return text;
+    };
+    if mention.is_empty() || !head.eq_ignore_ascii_case(mention) {
+        return text;
+    }
+    let rest = &trimmed[mention.len()..];
+    // `@hespa_bot` must not match the start of `@hespa_bot2`.
+    if rest
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    {
+        return text;
+    }
+    rest.trim_start_matches([':', ',']).trim_start()
+}
+
+/// Whether `text` contains `mention` (case-insensitive) as a whole token.
+#[must_use]
+pub(crate) fn contains_mention(text: &str, mention: &str) -> bool {
+    if mention.is_empty() {
+        return false;
+    }
+    let hay = text.to_lowercase();
+    let needle = mention.to_lowercase();
+    hay.match_indices(&needle).any(|(i, _)| {
+        hay[i + needle.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+    })
 }
 
 /// `@bot@host` routing: when the bot name from [`parse_bot_routing`] carries a host, the
@@ -1785,6 +1838,27 @@ impl ChatRouter {
         applies.then(|| pin.to_owned())
     }
 
+    /// Whether a group-chat message from `sender` in `chat` must address the bot to reach it
+    /// (`[[routes]] require_mention`, default on).
+    #[must_use]
+    pub(crate) fn requires_mention(&self, chat: &str, sender: Option<&str>) -> bool {
+        mention_required(&self.routes, self.kind, chat, sender)
+    }
+
+    /// Mention gating: whether a message in `chat` must be dropped because it is in a
+    /// shared chat, does not address the bot and no route opts the chat out. Direct
+    /// messages are never gated.
+    #[must_use]
+    pub(crate) fn mention_gate_blocks(
+        &self,
+        chat: &str,
+        sender: Option<&str>,
+        is_dm: bool,
+        addressed: bool,
+    ) -> bool {
+        !is_dm && !addressed && self.requires_mention(chat, sender)
+    }
+
     /// Whether `chat` mirrors every reply of its session (`[[routes]] mirror = true`), not
     /// only replies to messages it sent.
     #[must_use]
@@ -2010,6 +2084,7 @@ pub(crate) mod route_fixtures {
             session: session.map(str::to_owned),
             inbox,
             mirror: false,
+            require_mention: None,
         }
     }
 
@@ -2050,6 +2125,49 @@ mod tests {
     use super::*;
     use hespa_proto::DeliverableKind;
     use serde_json::json;
+
+    #[test]
+    fn mention_helpers_match_whole_tokens_and_bot_prefixes() {
+        assert_eq!(
+            strip_leading_mention("@Hespa_Bot: run it", "@hespa_bot"),
+            "run it"
+        );
+        assert_eq!(strip_leading_mention("  <@U1>, go", "<@U1>"), "go");
+        assert_eq!(
+            strip_leading_mention("@hespa_bot2 hi", "@hespa_bot"),
+            "@hespa_bot2 hi"
+        );
+        assert_eq!(
+            strip_leading_mention("hi @hespa_bot", "@hespa_bot"),
+            "hi @hespa_bot"
+        );
+        assert_eq!(strip_leading_mention("@hespa_bot", ""), "@hespa_bot");
+        assert!(contains_mention("ping @Hespa_Bot please", "@hespa_bot"));
+        assert!(contains_mention(
+            "@hespa:example.org: status",
+            "@hespa:example.org"
+        ));
+        assert!(!contains_mention("@hespa_bot2 hi", "@hespa_bot"));
+        assert!(!contains_mention("anything", ""));
+        let bots = vec![route_fixtures::bot("coder")];
+        assert!(addresses_hespa_bot("@Coder deploy", &bots));
+        assert!(addresses_hespa_bot("@coder@laptop deploy", &bots));
+        assert!(!addresses_hespa_bot("@someone else", &bots));
+        assert!(!addresses_hespa_bot("coder deploy", &bots));
+    }
+
+    #[test]
+    fn mention_gate_applies_to_shared_chats_unless_a_route_opts_out() {
+        let open = ChannelRoute {
+            require_mention: Some(false),
+            ..route_fixtures::route(ChannelKind::Telegram, "-1", None, None, None, false)
+        };
+        let router = ChatRouter::new(ChannelKind::Telegram, vec![open]);
+        assert!(router.mention_gate_blocks("-2", Some("7"), false, false));
+        assert!(!router.mention_gate_blocks("-2", Some("7"), false, true));
+        assert!(!router.mention_gate_blocks("-2", Some("7"), true, false));
+        assert!(!router.mention_gate_blocks("-1", Some("7"), false, false));
+    }
 
     #[test]
     fn model_effort_and_mode_parsers_validate_inputs_strictly() {

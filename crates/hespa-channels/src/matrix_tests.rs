@@ -343,7 +343,8 @@ fn text_event(id: &str, sender: &str, body: &str) -> Value {
         "event_id": id,
         "sender": sender,
         "origin_server_ts": now_ms(),
-        "content": { "msgtype": "m.text", "body": body }
+        // Modern clients list mentioned users; group rooms gate on mentions of the bot.
+        "content": { "msgtype": "m.text", "body": body, "m.mentions": { "user_ids": [ME] } }
     })
 }
 
@@ -485,6 +486,24 @@ fn inbound_events_map_text_media_and_skip_edits_and_notices() {
         "content": { "msgtype": "m.file", "body": "x.pdf", "file": { "url": "mxc://e/x" } }
     });
     assert!(inbound_from_event(ROOM, &encrypted_media, false).is_none());
+}
+
+#[test]
+fn mentions_of_the_bridge_account_are_detected() {
+    let plain = json!({ "content": { "msgtype": "m.text", "body": "lunch?" } });
+    assert!(!event_mentions_user(&plain, ME));
+    let listed = json!({ "content": { "body": "hi", "m.mentions": { "user_ids": [ME] } } });
+    assert!(event_mentions_user(&listed, ME));
+    let in_body = json!({ "content": { "body": "@hespa:example.org: status" } });
+    assert!(event_mentions_user(&in_body, ME));
+    let pill = json!({ "content": {
+        "body": "Hespa: status",
+        "formatted_body": "<a href=\"https://matrix.to/#/%40hespa%3Aexample.org\">Hespa</a>: status"
+    } });
+    assert!(event_mentions_user(&pill, ME));
+    let other = json!({ "content": { "body": "hi", "m.mentions": { "user_ids": [ALICE] } } });
+    assert!(!event_mentions_user(&other, ME));
+    assert!(!event_mentions_user(&listed, ""));
 }
 
 fn policy(config: &MatrixConfig) -> SyncPolicy {
@@ -946,6 +965,40 @@ async fn allowlisted_rooms_always_check_allowed_user_ids() {
 }
 
 #[tokio::test]
+async fn group_rooms_forward_only_messages_that_mention_the_bot() {
+    let hs_mock = MockHs::start().await;
+    let (mut daemon, _bot, _main) = FakeDaemon::start("coder").await;
+    let tmp = TempDir::new().unwrap();
+    let chatter = json!({
+        "type": "m.room.message", "event_id": "$c", "sender": ALICE,
+        "origin_server_ts": now_ms(),
+        "content": { "msgtype": "m.text", "body": "lunch at noon?" }
+    });
+    hs_mock.push_sync(json!({ "next_batch": "s1" }));
+    hs_mock.push_sync(joined(
+        "s2",
+        json!({ ROOM: room_with(vec![chatter, text_event("$m", ALICE, "@hespa:example.org: run the tests")], 5) }),
+    ));
+    let _bridge = start_bridge(
+        &daemon,
+        &tmp,
+        config(&hs_mock.url),
+        token(),
+        Vec::new(),
+        None,
+    );
+    daemon
+        .expect(
+            "the mention",
+            |f| matches!(f, ClientFrame::SendMessage { text, .. } if text == "run the tests"),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let texts = sent_texts(&daemon.drain());
+    assert!(!texts.iter().any(|t| t.contains("lunch")), "{texts:?}");
+}
+
+#[tokio::test]
 async fn paired_dm_rooms_admit_only_the_pinned_user_across_restarts() {
     let hs_mock = MockHs::start().await;
     let (mut daemon, _bot, _main) = FakeDaemon::start("coder").await;
@@ -1135,7 +1188,8 @@ async fn voice_messages_are_transcribed_with_whisper_from_path() {
             "content": { "msgtype": "m.audio", "body": "Voice message",
                          "url": "mxc://example.org/voice1",
                          "info": { "mimetype": "audio/ogg", "size": 9 },
-                         "org.matrix.msc3245.voice": {} }
+                         "org.matrix.msc3245.voice": {},
+                         "m.mentions": { "user_ids": [ME] } }
         })], 5) }),
     ));
     let _bridge = start_bridge(

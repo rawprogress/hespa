@@ -347,7 +347,13 @@ inbox?: boolean,
  * client (TUI, Web, CLI) or another chat. By default a reply goes only to where the
  * message that started it came from.
  */
-mirror?: boolean, };
+mirror?: boolean, 
+/**
+ * Group chats only: the bot reacts only to messages that mention it, reply to one of
+ * its messages or start with an `@bot` prefix (default `true`). `false` lets every
+ * (allowed) message in the chat reach the bot. Direct messages are never gated.
+ */
+require_mention?: boolean, };
 
 /**
  * What a direct channel send (`channel_send`, `send_to_channel`) did.

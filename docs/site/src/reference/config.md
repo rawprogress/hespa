@@ -96,6 +96,7 @@ desktop = true
 # chat = "-1001234567890"
 # bot = "research"
 # inbox = true
+# require_mention = false        # group chats: react to every message, not only mentions/replies
 
 # [jobs]
 # archive_nothing_to_do = true    # archive job threads that ended with nothing_to_do

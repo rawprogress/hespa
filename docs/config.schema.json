@@ -149,6 +149,13 @@
           "description": "Mirror every reply of the chat's session here, also for turns started from a local\nclient (TUI, Web, CLI) or another chat. By default a reply goes only to where the\nmessage that started it came from.",
           "type": "boolean"
         },
+        "require_mention": {
+          "description": "Group chats only: the bot reacts only to messages that mention it, reply to one of\nits messages or start with an `@bot` prefix (default `true`). `false` lets every\n(allowed) message in the chat reach the bot. Direct messages are never gated.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "session": {
           "description": "Session the chat talks to: `main`, a thread title or a session id. Defaults to the\nchat's active thread, then the bot's Main session.",
           "type": [
