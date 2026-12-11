@@ -58,6 +58,9 @@ jobs:
       - name: Installer smoke tests (offline, no controlling terminal)
         run: sh scripts/test-install.sh
 
+      - name: Packaging template smoke tests (Homebrew formula, AUR PKGBUILD)
+        run: sh scripts/test-packaging.sh
+
   # The oldest supported Rust is `rust-version` in Cargo.toml (rust-toolchain.toml pins the
   # stable channel for everything else). `cargo +<msrv>` overrides that toolchain file.
   msrv:

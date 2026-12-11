@@ -151,8 +151,8 @@ hespa send main "Summarize what this project contains"
 
 You need at least one agent CLI on your `PATH`, for example
 `npm install -g @anthropic-ai/claude-code`. On Windows, run Hespa inside WSL2. Homebrew,
-`cargo binstall`, container images, building from source and shell completions are covered
-in [Install](docs/site/src/getting-started/install.md).
+`cargo binstall`, container images, Nix, building from source and shell completions are
+covered in [Install](docs/site/src/getting-started/install.md).
 
 **Just looking?** The demo needs no agent CLI and leaves your own setup untouched:
 
@@ -178,9 +178,12 @@ The full documentation lives at **<https://rawprogress.github.io/hespa/>**.
 | [Recipes](docs/site/src/recipes/index.md) | Complete setups to copy |
 | [Reference](docs/site/src/reference/cli.md) | Every command, config key and keyboard shortcut |
 | [Comparison](docs/site/src/project/comparison.md) | Where Hespa fits next to other tools |
+| [Stability](docs/site/src/project/stability.md) | Release channels, what stays compatible, deprecations and upgrade notes |
 
 ## Security, contributing, license
 
 - **Security:** how Hespa handles permissions and secrets, and how to report a vulnerability: [SECURITY.md](SECURITY.md)
-- **Contributing:** architecture rules and the development workflow: [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Contributing:** architecture rules and the development workflow: [CONTRIBUTING.md](CONTRIBUTING.md). Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+- **Help:** where to ask and what to include in a report: [SUPPORT.md](SUPPORT.md)
+- **Stability:** releases are the stable channel and `main` (`:edge` image) is the edge; what stays compatible across upgrades: [Stability and breaking changes](docs/site/src/project/stability.md)
 - **License:** MIT, see [LICENSE](LICENSE). Copyright (c) 2026 Eduard Roehrig.

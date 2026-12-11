@@ -71,5 +71,6 @@
   - [0007 Documentation site](project/adr/0007-docs-site.md)
 - [Comparison](project/comparison.md)
 - [Security](project/security.md)
+- [Stability and breaking changes](project/stability.md)
 - [Contributing](project/contributing.md)
 - [Changelog](project/changelog.md)

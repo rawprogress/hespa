@@ -3,3 +3,9 @@ contact_links:
   - name: Security Vulnerability
     url: https://github.com/rawprogress/hespa/security/advisories/new
     about: Please report security issues privately via GitHub Security Advisories instead of opening a public issue.
+  - name: Questions and help
+    url: https://github.com/rawprogress/hespa/blob/main/SUPPORT.md
+    about: Where to look first, where to ask and what to include (`hespa doctor --json`).
+  - name: Documentation
+    url: https://rawprogress.github.io/hespa/
+    about: Install, concepts, guides and the CLI / config reference.

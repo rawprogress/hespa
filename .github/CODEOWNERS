@@ -1,0 +1,3 @@
+# Default reviewers for every change (GitHub requests a review from these owners).
+# See https://docs.github.com/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+*       @rawprogress
