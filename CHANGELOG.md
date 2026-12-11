@@ -9,6 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **Web PWA tooltips and swipe-to-close sheets.** Icon buttons and controls in the top bar, panels, navigation, message actions and composer show a styled tooltip (with the keyboard shortcut where there is one) after a short hover or on keyboard focus, instead of the browser's native one. It scales in from its control; moving on to a neighbouring control swaps it instantly. Never on touch. On phones, bottom-sheet dialogs can be dragged down and side sheets (Inbox, task details) swiped back toward their edge to dismiss them; a quick flick is enough, otherwise they spring back.
 
 ### Fixed
+- **Needs you loads again after a goal has failed.** As soon as any goal had failed, the Needs-you queue failed to load in every client (`hespa needs` reported a database error and the TUI and Web lists stayed empty), so nothing escalated there.
 - **Web PWA navigation rows keep a stable accessible name.** Needs you, Running, Inbox, Kanban and Evolution no longer include their live count in their name ("Needs you 1"); screen readers hear the count as the row's description instead.
 
 ## [0.5.6] - 2026-12-11

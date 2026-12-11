@@ -578,3 +578,41 @@ async fn permission_prompt_is_pushed_listed_running_and_answered_from_needs_you(
     );
     server.abort();
 }
+
+/// One failed goal made the whole Needs-You queue fail ("Invalid column index: 12").
+#[tokio::test]
+async fn needs_you_lists_failed_goals() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(&tmp.path().join("data")).unwrap());
+    let mgr = SessionManager::new(
+        Arc::clone(&store),
+        Arc::new(ReplayEngineFactory::builtin_fixture()),
+        None,
+        "test-host".to_owned(),
+    );
+    let (_bot, main) = store.create_bot(&bot_spec("coder", tmp.path())).unwrap();
+    let now = Utc::now();
+    store
+        .upsert_session_goal(&SessionGoal {
+            id: Uuid::new_v4(),
+            session_id: main.id,
+            objective: "Ship the release".to_owned(),
+            contract: hespa_proto::GoalContract::default(),
+            subgoals: Vec::new(),
+            quality_gates: vec!["cargo test".to_owned()],
+            staged_gates: Vec::new(),
+            max_turns: 3,
+            turns_used: 3,
+            status: GoalStatus::Failed,
+            last_gate_summary: Some("max turns".to_owned()),
+            created_at: now,
+            updated_at: now,
+        })
+        .unwrap();
+
+    let snap = mgr.local_needs_you().await.unwrap();
+    assert!(
+        find(&snap, &format!("goal:{}", main.id)).is_some(),
+        "{snap:?}"
+    );
+}
