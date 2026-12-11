@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { BotAvatar } from "@/components/BotAvatar";
 import { HespaMark } from "@/components/HespaMark";
 import {
   Activity,
@@ -250,13 +251,9 @@ function CockpitNav() {
   );
 }
 
-/** First letter of a bot name for its avatar tile. */
-function botInitial(name: string): string {
-  const ch = name.trim().match(/[\p{L}\p{N}]/u)?.[0];
-  return (ch ?? "?").toUpperCase();
-}
-
-export function SidebarContent() {
+/** Navigation: areas, bots and their threads, rooms and remote hosts. `controls` are the
+ * panel's pin / close buttons, shown in the header row. */
+export function SidebarContent({ controls }: { controls?: ReactNode }) {
   const {
     hostName,
     theme,
@@ -647,13 +644,13 @@ export function SidebarContent() {
   const ThemeIcon = theme === "light" ? Moon : theme === "dark" ? Sun : Monitor;
 
   return (
-    <div className="safe-top safe-bottom flex h-full flex-col bg-sidebar text-sidebar-foreground select-none">
+    <div className="safe-top safe-bottom flex h-full min-h-0 flex-col text-sidebar-foreground select-none">
       {/* Brand + create */}
-      <div className="flex h-12 shrink-0 items-center justify-between gap-2 pl-3 pr-2">
+      <div className="flex h-12 shrink-0 items-center gap-1 pl-3 pr-2">
         <button
           type="button"
           onClick={() => setActiveView("chat")}
-          className="flex min-w-0 items-center gap-2 rounded-md py-1 text-left cursor-pointer"
+          className="mr-auto flex min-w-0 items-center gap-2 rounded-md py-1 text-left cursor-pointer"
         >
           <HespaMark className="h-[22px] w-[22px] shrink-0 text-foreground" />
           <span className="text-sm font-semibold tracking-[-0.01em] text-foreground">Hespa</span>
@@ -701,6 +698,7 @@ export function SidebarContent() {
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
+        {controls}
       </div>
 
       {/* Search / command palette */}
@@ -789,20 +787,11 @@ export function SidebarContent() {
               return (
                 <div key={bot.id}>
                   <div className="group flex min-h-10 items-center gap-2 rounded-md pl-1 pr-1 lg:min-h-8">
-                    <span
-                      aria-hidden
-                      className="relative grid h-5 w-5 shrink-0 place-items-center rounded-[5px] border border-border bg-background text-[10px] font-semibold text-muted-foreground"
-                    >
-                      {botInitial(bot.name)}
-                      {(busy || waiting) && (
-                        <span
-                          className={cn(
-                            "absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-2 ring-sidebar",
-                            waiting ? "bg-warning" : "hespa-live-dot bg-signal"
-                          )}
-                        />
-                      )}
-                    </span>
+                    <BotAvatar
+                      name={bot.name}
+                      status={waiting ? "waiting" : busy ? "running" : null}
+                      className="h-[22px] w-[22px] rounded-[6px]"
+                    />
                     <span className="min-w-0 truncate text-sm font-medium text-foreground" translate="no">
                       {bot.name}
                     </span>

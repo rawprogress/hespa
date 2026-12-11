@@ -367,8 +367,9 @@ export interface HespaStore extends SelfUpdateState {
   setChannelsOpen: (v: boolean) => void;
   /** Live status of every channel bridge, in display order. */
   channelStatuses: ChannelStatus[];
-  mobileSidebarOpen: boolean;
-  setMobileSidebarOpen: (v: boolean) => void;
+  /** The floating navigation panel is open (navigating closes it; a pinned panel stays). */
+  navPanelOpen: boolean;
+  setNavPanelOpen: (v: boolean) => void;
   paletteOpen: boolean;
   setPaletteOpen: (v: boolean) => void;
 
@@ -829,7 +830,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       ? { sessionId: initialRoute.session, seq: initialRoute.seq }
       : null
   );
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [navPanelOpen, setNavPanelOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -1211,7 +1212,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setActiveBotId(botId);
       setActiveSessionId(sessionId);
       if (!opts?.keepView) setActiveViewState("chat");
-      setMobileSidebarOpen(false);
+      setNavPanelOpen(false);
       setUrlSeq((cur) => (cur && cur.sessionId === sessionId ? cur : null));
       setTimelineItems([]);
       setLiveText("");
@@ -1244,7 +1245,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setActiveRemote(null);
       setActiveRoomId(roomId);
       setActiveViewState("chat");
-      setMobileSidebarOpen(false);
+      setNavPanelOpen(false);
       setBtwState(null);
       setLiveText("");
       setLiveThinking("");
@@ -1284,7 +1285,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setActiveSessionId(null);
       setActiveRoomId(null);
       setActiveViewState("chat");
-      setMobileSidebarOpen(false);
+      setNavPanelOpen(false);
       setTimelineItems([]);
       setLiveText("");
       setLiveThinking("");
@@ -1540,7 +1541,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const setActiveView = useCallback(
     (v: ActiveView) => {
       setActiveViewState(v);
-      setMobileSidebarOpen(false);
+      setNavPanelOpen(false);
       if (v !== "chat") refreshView(v);
     },
     [refreshView]
@@ -1820,7 +1821,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     (v: boolean) => {
       setEvolutionOpenState(v);
       if (v) {
-        setMobileSidebarOpen(false);
+        setNavPanelOpen(false);
         sendFrame({ type: "list_evolution" }, { silent: true });
         sendFrame({ type: "get_auto_confirm" }, { silent: true });
       }
@@ -2603,7 +2604,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         if (cmd === "/evolve" || cmd === "/evolution") {
           setEvolutionOpenState(true);
-          setMobileSidebarOpen(false);
+          setNavPanelOpen(false);
           refreshEvolution();
           return true;
         }
@@ -2746,8 +2747,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           if (remoteHosts.length === 0) {
             setAddHostOpen(true);
           } else {
-            setMobileSidebarOpen(true);
-            showToast(`${remoteHosts.length} remote host(s) under Remote Hosts in the sidebar`, true);
+            setNavPanelOpen(true);
+            showToast(`${remoteHosts.length} remote host(s) under Remote Hosts in the navigation panel`, true);
           }
           return true;
         }
@@ -4641,7 +4642,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       if (e.defaultPrevented || e.isComposing) return;
       const action = matchShortcut(e, isEditableTarget(e.target));
       if (!action) return;
-      const dialogOpen = Boolean(document.querySelector('[role="dialog"]'));
+      // Floating edge panels are dialogs too, but bot and thread shortcuts still apply there.
+      const dialogOpen = Boolean(document.querySelector('[role="dialog"]:not([data-edge-panel])'));
       const api = shortcutApiRef.current;
       switch (action.type) {
         case "palette":
@@ -4656,6 +4658,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           if (!activeSessionRef.current && !activeRemoteRef.current?.sessionId) return;
           e.preventDefault();
           api.interruptActive();
+          return;
+        case "panel":
+          // Handled by the edge panels (components/shell/EdgePanels.tsx).
           return;
         case "new_thread":
           if (dialogOpen || !activeBotRef.current) return;
@@ -4731,8 +4736,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       channelsOpen,
       setChannelsOpen,
       channelStatuses,
-      mobileSidebarOpen,
-      setMobileSidebarOpen,
+      navPanelOpen,
+      setNavPanelOpen,
       paletteOpen,
       setPaletteOpen,
       onboardingOpen,
@@ -4982,7 +4987,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       inboxTab,
       channelsOpen,
       channelStatuses,
-      mobileSidebarOpen,
+      navPanelOpen,
       paletteOpen,
       onboardingOpen,
       recipesOpen,

@@ -1,21 +1,24 @@
 import { ConfigIssuesIndicator } from "@/components/ConfigIssuesDialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { BotAvatar } from "@/components/BotAvatar";
 import { HespaMark } from "@/components/HespaMark";
+import { PanelTrigger } from "@/components/shell/EdgePanels";
 import {
   BarChart3,
-  Box,
+  BellDot,
+  ChevronDown,
   CircleArrowUp,
   Smartphone,
   FileDiff,
   GitBranch,
   GitFork,
   GitMerge,
-  Gauge,
   Hash,
   History,
   Inbox,
-  Menu,
   MoreHorizontal,
+  PanelLeft,
+  PanelRight,
   RadioTower,
   Repeat,
   Search,
@@ -26,49 +29,65 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UpdateIndicator } from "@/components/UpdateUI";
 import { channelSummary } from "@/lib/channels";
-import { compactTokenCount, contextPercent } from "@/lib/format";
+import { missionTotal, useCockpit } from "@/lib/cockpit";
+import { usePanels } from "@/lib/panels";
 import { engineUtilization } from "@/lib/quota";
+import { isMacPlatform } from "@/lib/shortcuts";
 import { useHespa } from "@/lib/store";
-import type { ActiveView } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER, MENU_LABEL, MENU_SEPARATOR } from "@/components/ui/menu";
 
-const VIEW_TITLES: Record<ActiveView, string> = {
-  chat: "Chat",
-  kanban: "Kanban",
-  playbooks: "Playbooks",
-  memory: "Memory",
-  jobs: "Routines",
-  hooks: "Hooks",
-  library: "Library",
-  knowledge: "Docs",
-  audit: "Audit",
-  quota: "Quota",
-  needs_you: "Needs you",
-  mission_control: "Mission Control",
-};
-
-/** One-line description next to a view title (desktop only). */
-const VIEW_HINTS: Partial<Record<ActiveView, string>> = {
-  kanban: "Tasks your bots pick up and ship",
-  playbooks: "Multi-media handbooks bots can follow",
-  memory: "Facts your bots remember",
-  jobs: "Scheduled and triggered work",
-  hooks: "Event hooks and webhooks",
-  library: "Skills, MCP servers and prompts",
-  knowledge: "Shared knowledge docs",
-  audit: "Everything bots did, live",
-  quota: "Usage windows and spend per engine",
-  needs_you: "Permissions, questions and reviews waiting on you",
-  mission_control: "Everything running right now",
-};
+/** Live counts next to the switcher: what waits on you and what is running. */
+function CockpitPills() {
+  const { activeView, setActiveView, sessionsByBot } = useHespa();
+  const { needsYou, mission } = useCockpit();
+  const waiting = needsYou?.items.length ?? 0;
+  const urgent = needsYou?.items.filter((i) => i.urgency === "high").length ?? 0;
+  const running =
+    activeView === "mission_control" && mission
+      ? missionTotal(mission)
+      : Object.values(sessionsByBot)
+          .flat()
+          .filter((s) => s.status === "running" || s.status === "waiting_permission").length;
+  const PILL =
+    "hespa-press inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium tabular-nums cursor-pointer";
+  return (
+    <>
+      {waiting > 0 && (
+        <button
+          type="button"
+          onClick={() => setActiveView("needs_you")}
+          title={`${waiting} waiting${urgent > 0 ? ` · ${urgent} blocking an agent` : ""}`}
+          className={cn(
+            PILL,
+            urgent > 0 ? "bg-warning-soft text-warning hover:bg-warning-soft/80" : "bg-muted text-foreground hover:bg-accent"
+          )}
+        >
+          <BellDot aria-hidden className="h-3.5 w-3.5" />
+          {waiting}
+          <span className="hidden @3xl:inline"> need you</span>
+          <span className="sr-only @3xl:hidden"> need you</span>
+        </button>
+      )}
+      {running > 0 && (
+        <button
+          type="button"
+          onClick={() => setActiveView("mission_control")}
+          title="Mission Control: everything running right now"
+          className={cn(PILL, "hidden bg-signal-soft text-signal hover:bg-signal-soft/80 @xl:inline-flex")}
+        >
+          <span aria-hidden className="hespa-live-dot h-1.5 w-1.5 rounded-full bg-current" />
+          {running} running
+        </button>
+      )}
+    </>
+  );
+}
 
 export function Topbar() {
   const {
     connected,
-    activeView,
     setActiveView,
-    setMobileSidebarOpen,
     setPaletteOpen,
     setInboxOpen,
     setSearchOpen,
@@ -83,13 +102,11 @@ export function Topbar() {
     activeRemote,
     remoteSessionsByBot,
     selectRemoteBot,
-    sessionModel,
     rateLimit,
     quotaStats,
     postfach,
     proposals,
     pairingCodes,
-    botSandboxes,
     sendFrame,
     openRewindModal,
     openThreadModal,
@@ -100,11 +117,12 @@ export function Topbar() {
     channelStatuses,
     setChannelsOpen,
   } = useHespa();
+  const panels = usePanels();
+  const mac = isMacPlatform();
   const channelCounts = channelSummary(channelStatuses);
   const channelInfo = channelCounts.configured > 0 ? channelCounts : null;
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
-  const activeSandbox = activeBot ? botSandboxes[activeBot.id] || null : null;
   const activeSession =
     activeBot && activeSessionId
       ? (sessionsByBot[activeBot.id] || []).find((s) => s.id === activeSessionId) || null
@@ -127,14 +145,13 @@ export function Topbar() {
   } else if (utilPct == null && typeof quotaStats?.utilization_pct === "number") {
     utilPct = quotaStats.utilization_pct;
   }
-  const ctxPct = contextPercent(activeSession?.context);
   const cost = typeof quotaStats?.total_cost_usd === "number" ? quotaStats.total_cost_usd : null;
   const quotaParts: string[] = [];
   if (utilPct != null) quotaParts.push(`${Math.round(utilPct)}%`);
   if (cost != null && cost > 0) quotaParts.push(`$${cost.toFixed(2)}`);
 
-  const isLocalSession =
-    activeView === "chat" && !activeRoom && !activeRemote && Boolean(activeSession);
+  // Session actions in the phone menu act on the chat, which stays in the middle.
+  const isLocalSession = !activeRoom && !activeRemote && Boolean(activeSession);
 
   const requestDiscardWorktree = () => {
     if (!activeSession) return;
@@ -155,63 +172,29 @@ export function Topbar() {
     });
   };
 
-  const requestDeleteRoom = () => {
-    if (!activeRoom) return;
-    const rid = activeRoom.id;
-    const name = activeRoom.name;
-    confirmAction({
-      title: `Delete War-Room #${name}`,
-      description: `Remove War-Room "#${name}" and its conversation history?`,
-      confirmLabel: "Delete Room",
-      destructive: true,
-      onConfirm: () => {
-        sendFrame({ type: "delete_room", room_id: rid });
-      },
-    });
-  };
-
-  const ICON_BTN = "min-h-10 min-w-10 lg:min-h-0 lg:min-w-0";
+  const ICON_BTN = "min-h-10 min-w-10 md:min-h-0 md:min-w-0";
+  const openNav = () => panels.open("left", "sticky");
 
   return (
-    <header className="safe-top flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] sm:px-4">
-      {/* Left: navigation toggle + where you are */}
-      <div className="flex min-w-0 items-center gap-1 sm:gap-2">
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => setMobileSidebarOpen(true)}
-          aria-label="Open navigation"
-          className={cn(ICON_BTN, "lg:hidden")}
-        >
-          <Menu className="h-[18px] w-[18px]" />
-        </Button>
+    <header className="@container safe-top relative flex min-h-12 shrink-0 items-center justify-between gap-2 bg-background pl-[max(0.375rem,env(safe-area-inset-left))] pr-[max(0.375rem,env(safe-area-inset-right))] sm:px-2.5">
+      {/* Left: navigation panel + where you are (opens the navigation too) */}
+      <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
+        <PanelTrigger side="left" label="Navigation">
+          <PanelLeft className="h-[18px] w-[18px] md:h-4 md:w-4" />
+        </PanelTrigger>
 
-        {activeView !== "chat" ? (
-          <div className="flex min-w-0 items-baseline gap-3">
-            <h1 className="truncate text-sm font-semibold text-foreground">{VIEW_TITLES[activeView]}</h1>
-            {VIEW_HINTS[activeView] && (
-              <span className="hidden truncate text-xs text-subtle-foreground xl:inline">
-                {VIEW_HINTS[activeView]}
-              </span>
-            )}
-          </div>
-        ) : activeRoom ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="flex min-w-0 items-center gap-1 text-sm font-semibold text-foreground">
-              <Hash aria-hidden className="h-4 w-4 shrink-0 text-subtle-foreground" />
-              <span className="truncate">{activeRoom.name}</span>
+        {activeRoom ? (
+          <button
+            type="button"
+            onClick={openNav}
+            className="hespa-press flex h-8 min-w-0 items-center gap-1.5 rounded-full px-2.5 text-sm hover:bg-accent cursor-pointer"
+          >
+            <Hash aria-hidden className="h-4 w-4 shrink-0 text-subtle-foreground" />
+            <span className="truncate font-semibold text-foreground">{activeRoom.name}</span>
+            <span className="hidden text-xs text-subtle-foreground sm:inline">
+              {activeRoom.bot_ids.length} bots
             </span>
-            <div className="hidden items-center gap-1 sm:flex">
-              {activeRoom.bot_ids.map((bid) => {
-                const name = bots.find((b) => b.id === bid)?.name || "bot";
-                return (
-                  <Badge key={bid} variant="secondary">
-                    @{name}
-                  </Badge>
-                );
-              })}
-            </div>
-          </div>
+          </button>
         ) : activeRemote ? (
           <div className="flex min-w-0 items-center gap-1.5 text-sm sm:gap-2">
             <Badge variant="info">{activeRemote.hostName}</Badge>
@@ -251,161 +234,49 @@ export function Topbar() {
             ) : null}
           </div>
         ) : activeBot && activeSession ? (
-          <div className="flex min-w-0 items-center gap-1.5 text-sm">
-            <span className="hidden shrink-0 truncate text-muted-foreground sm:inline" translate="no">
+          <button
+            type="button"
+            onClick={openNav}
+            title="Switch bot or thread"
+            className="hespa-press flex h-8 min-w-0 items-center gap-2 rounded-full pl-1 pr-2 text-sm hover:bg-accent cursor-pointer"
+          >
+            <BotAvatar name={activeBot.name} className="h-6 w-6" />
+            <span className="hidden shrink-0 truncate text-muted-foreground @lg:inline" translate="no">
               {activeBot.name}
             </span>
-            <span aria-hidden className="hidden text-subtle-foreground sm:inline">/</span>
-            <span className="truncate font-semibold text-foreground">
-              <span className="sm:hidden" translate="no">{activeBot.name} · </span>
+            <span aria-hidden className="hidden text-subtle-foreground @lg:inline">/</span>
+            <span className="truncate font-medium text-foreground">
               {activeSession.title || (activeSession.kind === "main" ? "Main" : "Thread")}
             </span>
             {activeSession.worktree_path && (
-              <Badge variant="info" title={activeSession.worktree_path} className="ml-1 hidden sm:inline-flex">
-                <GitBranch className="h-3 w-3" />
-                Worktree
-              </Badge>
+              <GitBranch aria-label="Worktree" className="h-3.5 w-3.5 shrink-0 text-subtle-foreground" />
             )}
-            {activeSandbox && activeSandbox.mode !== "off" && (
-              <Badge
-                variant="secondary"
-                title={`Container sandbox: ${activeSandbox.mode}${activeSandbox.image ? ` (${activeSandbox.image})` : ""}${activeSandbox.network_none ? " · --network none" : ""}`}
-                className="ml-1 hidden sm:inline-flex"
-              >
-                <Box className="h-3 w-3" />
-                {activeSandbox.mode}
-                {activeSandbox.network_none ? " · net off" : ""}
-              </Badge>
-            )}
-          </div>
+            <ChevronDown aria-hidden className="h-3.5 w-3.5 shrink-0 text-subtle-foreground" />
+          </button>
         ) : (
-          <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <HespaMark className="h-5 w-5 lg:hidden" />
+          <span className="flex items-center gap-2 pl-1 text-sm font-semibold text-foreground">
+            <HespaMark className="h-5 w-5" />
             Hespa
           </span>
         )}
       </div>
 
-      {/* Right: session meters + actions */}
+      {/* Right: live counts, search, status, the session panel */}
       <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-        {activeView === "chat" && sessionModel && (
-          <span
-            title="Model of this session"
-            className="mr-1 hidden max-w-[180px] truncate text-xs text-subtle-foreground xl:inline"
-            translate="no"
-          >
-            {sessionModel}
-          </span>
-        )}
+        <CockpitPills />
 
-        {activeView === "chat" && ctxPct != null && activeSession?.context && (
-          <span
-            title={`Context window: ${compactTokenCount(activeSession.context.used_tokens)} of ${compactTokenCount(activeSession.context.window_tokens)} tokens used`}
-            aria-label={`Context window ${ctxPct}% used`}
-            role="img"
-            className={cn(
-              "mr-1 hidden items-center gap-1.5 text-xs tabular-nums md:inline-flex",
-              ctxPct >= 85 ? "text-destructive" : ctxPct >= 60 ? "text-warning" : "text-subtle-foreground"
-            )}
-          >
-            <MeterRing pct={ctxPct} />
-            {ctxPct}%
-          </span>
-        )}
-
-        {quotaParts.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setActiveView("quota")}
-            title="Open Quota & Spend"
-            className={cn(
-              "mr-1 hidden h-7 items-center gap-1.5 rounded-md px-2 text-xs tabular-nums transition-colors cursor-pointer hover:bg-accent md:inline-flex",
-              utilPct != null && utilPct >= 90
-                ? "text-destructive"
-                : utilPct != null && utilPct >= 75
-                  ? "text-warning"
-                  : "text-subtle-foreground hover:text-foreground"
-            )}
-          >
-            <Gauge aria-hidden className="h-3.5 w-3.5" />
-            {quotaParts.join(" · ")}
-          </button>
-        )}
-
-        {isLocalSession && activeSession?.worktree_path && (
-          <div className="mr-1 hidden items-center rounded-md border border-border p-0.5 md:inline-flex">
-            <Button variant="ghost" size="xs" onClick={() => openDiffReview(activeSession.id)}>
-              <FileDiff className="h-3.5 w-3.5" />
-              Review diff
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() =>
-                sendFrame({
-                  type: "worktree_action",
-                  session_id: activeSession.id,
-                  action: "rebase_merge",
-                })
-              }
-            >
-              <GitMerge className="h-3.5 w-3.5" />
-              Rebase & merge
-            </Button>
-            <Button variant="ghost" size="xs" className="hover:text-destructive" onClick={requestDiscardWorktree}>
-              Discard
-            </Button>
-          </div>
-        )}
-
-        {isLocalSession && (
-          <>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={openRewindModal}
-              title="Checkpoints & Rewind"
-              className="hidden md:inline-flex"
-            >
-              <History className="h-3.5 w-3.5" />
-              Rewind
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => openThreadModal("fork", false)}
-              title="Fork active session"
-              className="hidden md:inline-flex"
-            >
-              <GitFork className="h-3.5 w-3.5" />
-              Fork
-            </Button>
-          </>
-        )}
-
-        {activeView === "chat" && activeRoom && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className={cn(ICON_BTN, "hover:text-destructive")}
-            onClick={requestDeleteRoom}
-            title="Delete War-Room"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Delete</span>
-          </Button>
-        )}
-
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => setSearchOpen(true)}
-          title="Search transcript history (/search)"
-          aria-label="Search transcript history"
-          className="hidden md:inline-flex"
+        <button
+          type="button"
+          onClick={() => setPaletteOpen(true)}
+          className="hespa-press hidden h-8 items-center gap-2 rounded-lg px-2.5 text-sm text-subtle-foreground hover:bg-accent hover:text-foreground cursor-pointer md:inline-flex"
         >
-          <Search className="h-4 w-4" />
-        </Button>
+          <Search aria-hidden className="h-4 w-4" />
+          <span className="hidden @4xl:inline">Search</span>
+          <kbd className="hidden items-center rounded-[4px] border border-border px-1 text-2xs text-subtle-foreground @4xl:inline-flex">
+            {mac ? "⌘K" : "Ctrl K"}
+          </kbd>
+          <span className="sr-only @4xl:hidden">Command palette</span>
+        </button>
 
         <ConfigIssuesIndicator />
         <UpdateIndicator />
@@ -517,13 +388,13 @@ export function Topbar() {
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
 
-        {/* Mobile: palette + inbox within reach of the header */}
+        {/* Phones: palette + inbox within reach of the header */}
         <Button
           variant="ghost"
           size="icon"
           onClick={() => setPaletteOpen(true)}
           aria-label="Command palette"
-          className={cn(ICON_BTN, "lg:hidden")}
+          className={cn(ICON_BTN, "md:hidden")}
         >
           <Search className="h-[18px] w-[18px]" />
         </Button>
@@ -532,7 +403,7 @@ export function Topbar() {
           size="icon"
           onClick={() => setInboxOpen(true)}
           aria-label="Inbox"
-          className={cn(ICON_BTN, "relative lg:hidden")}
+          className={cn(ICON_BTN, "relative md:hidden")}
         >
           <Inbox className="h-[18px] w-[18px]" />
           {unreadInbox > 0 && (
@@ -541,29 +412,11 @@ export function Topbar() {
             </span>
           )}
         </Button>
+
+        <PanelTrigger side="right" label="Session panel">
+          <PanelRight className="h-[18px] w-[18px] md:h-4 md:w-4" />
+        </PanelTrigger>
       </div>
     </header>
-  );
-}
-
-/** Tiny circular meter (context window fill). */
-function MeterRing({ pct }: { pct: number }) {
-  const r = 5.5;
-  const c = 2 * Math.PI * r;
-  const filled = Math.max(0, Math.min(100, pct)) / 100;
-  return (
-    <svg aria-hidden viewBox="0 0 14 14" className="h-3.5 w-3.5 -rotate-90">
-      <circle cx="7" cy="7" r={r} fill="none" stroke="currentColor" strokeOpacity="0.2" strokeWidth="2" />
-      <circle
-        cx="7"
-        cy="7"
-        r={r}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeDasharray={`${(c * filled).toFixed(2)} ${c.toFixed(2)}`}
-      />
-    </svg>
   );
 }
