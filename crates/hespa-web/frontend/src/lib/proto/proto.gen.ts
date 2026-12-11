@@ -454,7 +454,16 @@ origin?: MessageOrigin | null, } | { "type": "interrupt", session_id: string, } 
  * Tail window like `Subscribe::tail`, used when the peer pages its history too
  * (an older peer ignores it and replays everything).
  */
-tail?: number | null, } | { "type": "remote_load_older_events", host_name: string, session_id: string, before_seq: number, limit?: number, down_to_seq?: number | null, } | { "type": "remote_send_message", host_name: string, session_id: string, delivery_id: string, text: string, } | { "type": "remote_interrupt", host_name: string, session_id: string, } | { "type": "remote_respond_permission", host_name: string, session_id: string, request_id: string, behavior: PermissionBehavior, } | { "type": "remote_answer_question", host_name: string, session_id: string, request_id: string, answers: { [key in string]: string }, } | { "type": "get_quota_stats" } | { "type": "refresh_engine_quotas" } | { "type": "set_goal", session_id: string, objective: string, contract?: GoalContract, subgoals?: Array<string>, quality_gates?: Array<string>, max_turns?: number, } | { "type": "goal_action", session_id: string, action: GoalActionKind, } | { "type": "set_loop", session_id: string, prompt: string, interval_secs?: number | null, max_ticks?: number, } | { "type": "loop_action", session_id: string, action: LoopActionKind, } | { "type": "list_kanban", board?: string | null, } | { "type": "get_kanban_task", task_id: string, } | { "type": "create_kanban_task", board?: string | null, title: string, body?: string, assignee_bot_id?: string | null, reviewer_bot_id?: string | null, workspace_mode?: KanbanWorkspaceMode, parent_ids?: Array<string>, goal_mode?: boolean, quality_gate_cmd?: string | null, } | { "type": "update_kanban_task", task_id: string, status?: KanbanStatus | null, assignee_bot_id?: string | null | null, reviewer_bot_id?: string | null | null, title?: string | null, body?: string | null, comment?: string | null, } | { "type": "add_kanban_comment", task_id: string, author: string, body: string, } | { "type": "reply_kanban_task", task_id: string, message: string, resume?: boolean, } | { "type": "delete_kanban_task", task_id: string, } | { "type": "dispatch_kanban", board?: string | null, } | { "type": "kanban_review_verdict", task_id: string, verdict: KanbanReviewVerdict, findings?: Array<string>, summary?: string | null, } | { "type": "ship_kanban_task", task_id: string, } | { "type": "recheck_kanban_ci", task_id: string, } | { "type": "merge_kanban_task", task_id: string, } | { "type": "get_kanban_board_settings", board: string, } | { "type": "set_kanban_board_settings", settings: KanbanBoardSettings, } | { "type": "get_epic_report", board?: string | null, } | { "type": "list_kanban_plans" } | { "type": "approve_kanban_plan", board: string, } | { "type": "reject_kanban_plan", board: string, feedback?: string | null, } | { "type": "ask_btw", session_id: string, question: string, } | { "type": "run_background", bot_id: string, prompt: string, title?: string | null, } | { "type": "handoff_session", session_id: string, target: HandoffTarget, chat_id?: string | null, } | { "type": "export_session", session_id: string, format?: ExportFormat, redact_secrets?: boolean, } | { "type": "complete_context_ref", session_id: string, prefix: string, } | { "type": "list_config_issues" } | { "type": "list_hooks" } | { "type": "upsert_hook", hook: HookConfig, } | { "type": "delete_hook", id: string, } | { "type": "test_hook", id: string, } | { "type": "worktree_diff_files", session_id: string, } | { "type": "get_review_draft", session_id: string, } | { "type": "save_review_draft", session_id: string, draft: ReviewDraft, } | { "type": "submit_review_comments", session_id: string, task_id?: string | null, comments: Array<DiffReviewComment>, summary?: string, } | { "type": "open_worktree_pr", session_id: string, task_id?: string | null, title?: string | null, body?: string | null, } | { "type": "plan_epic", bot_id: string, coder_bot_id?: string | null, reviewer_bot_id?: string | null, board?: string | null, spec: string, 
+tail?: number | null, } | { "type": "remote_load_older_events", host_name: string, session_id: string, before_seq: number, limit?: number, down_to_seq?: number | null, } | { "type": "remote_send_message", host_name: string, session_id: string, delivery_id: string, text: string, } | { "type": "remote_interrupt", host_name: string, session_id: string, } | { "type": "remote_respond_permission", host_name: string, session_id: string, request_id: string, behavior: PermissionBehavior, } | { "type": "remote_answer_question", host_name: string, session_id: string, request_id: string, answers: { [key in string]: string }, } | { "type": "get_quota_stats" } | { "type": "refresh_engine_quotas" } | { "type": "set_goal", session_id: string, objective: string, contract?: GoalContract, subgoals?: Array<string>, quality_gates?: Array<string>, max_turns?: number, } | { "type": "goal_action", session_id: string, action: GoalActionKind, } | { "type": "set_loop", session_id: string, prompt: string, interval_secs?: number | null, max_ticks?: number, } | { "type": "loop_action", session_id: string, action: LoopActionKind, } | { "type": "list_kanban", board?: string | null, } | { "type": "get_kanban_task", task_id: string, } | { "type": "create_kanban_task", board?: string | null, title: string, body?: string, assignee_bot_id?: string | null, reviewer_bot_id?: string | null, workspace_mode?: KanbanWorkspaceMode, parent_ids?: Array<string>, goal_mode?: boolean, quality_gate_cmd?: string | null, } | { "type": "update_kanban_task", task_id: string, status?: KanbanStatus | null, assignee_bot_id?: string | null | null, reviewer_bot_id?: string | null | null, title?: string | null, body?: string | null, comment?: string | null, } | { "type": "add_kanban_comment", task_id: string, author: string, body: string, } | { "type": "reply_kanban_task", task_id: string, message: string, resume?: boolean, } | { "type": "delete_kanban_task", task_id: string, } | { "type": "dispatch_kanban", board?: string | null, } | { "type": "kanban_review_verdict", task_id: string, verdict: KanbanReviewVerdict, findings?: Array<string>, summary?: string | null, } | { "type": "ship_kanban_task", task_id: string, } | { "type": "recheck_kanban_ci", task_id: string, } | { "type": "merge_kanban_task", task_id: string, } | { "type": "get_kanban_board_settings", board: string, } | { "type": "set_kanban_board_settings", settings: KanbanBoardSettings, } | { "type": "get_epic_report", board?: string | null, } | { "type": "list_kanban_plans" } | { "type": "approve_kanban_plan", board: string, } | { "type": "reject_kanban_plan", board: string, feedback?: string | null, } | { "type": "ask_btw", session_id: string, question: string, } | { "type": "run_background", bot_id: string, prompt: string, title?: string | null, } | { "type": "handoff_session", session_id: string, target: HandoffTarget, chat_id?: string | null, } | { "type": "export_session", session_id: string, format?: ExportFormat, redact_secrets?: boolean, } | { "type": "complete_context_ref", session_id: string, prefix: string, } | { "type": "list_config_issues" } | { "type": "get_maintenance_status" } | { "type": "run_maintenance", 
+/**
+ * Only count what would be deleted.
+ */
+dry_run?: boolean, 
+/**
+ * Also rewrite the whole database file (`VACUUM`) and switch it to incremental
+ * auto-vacuum. Blocks other database access while it runs.
+ */
+vacuum?: boolean, } | { "type": "list_hooks" } | { "type": "upsert_hook", hook: HookConfig, } | { "type": "delete_hook", id: string, } | { "type": "test_hook", id: string, } | { "type": "worktree_diff_files", session_id: string, } | { "type": "get_review_draft", session_id: string, } | { "type": "save_review_draft", session_id: string, draft: ReviewDraft, } | { "type": "submit_review_comments", session_id: string, task_id?: string | null, comments: Array<DiffReviewComment>, summary?: string, } | { "type": "open_worktree_pr", session_id: string, task_id?: string | null, title?: string | null, body?: string | null, } | { "type": "plan_epic", bot_id: string, coder_bot_id?: string | null, reviewer_bot_id?: string | null, board?: string | null, spec: string, 
 /**
  * Optional per-epic ship override stored as board settings.
  */
@@ -1115,7 +1124,15 @@ knowledge?: KnowledgeConfig,
 /**
  * Cognitive memory maintenance and optional embeddings (`[memory]`).
  */
-memory?: MemoryConfig, };
+memory?: MemoryConfig, 
+/**
+ * Data retention and the daily database maintenance (`[retention]`).
+ */
+retention?: RetentionConfig, 
+/**
+ * Daemon log format and rotation (`[log]`).
+ */
+log?: LogConfig, };
 
 /**
  * Action executed when a [`HookConfig`] fires.
@@ -1578,6 +1595,29 @@ export type LibraryItemMeta = { item_id: string, source_url: string | null, pinn
 eligible: boolean, missing_requirements: Array<string>, };
 
 /**
+ * `[log]` section of `config.toml`: daemon log format and size-based rotation of
+ * `<data_dir>/daemon.log`.
+ */
+export type LogConfig = { 
+/**
+ * `text` (default) or `json`. `HESPA_LOG_FORMAT` overrides it.
+ */
+format: LogFormat, 
+/**
+ * Rotate `daemon.log` once it is larger than this many MiB (`0` = never rotate).
+ */
+max_size_mb: number, 
+/**
+ * Rotated files kept (`daemon.log.1` … `daemon.log.<keep>`).
+ */
+keep: number, };
+
+/**
+ * Format of the daemon log.
+ */
+export type LogFormat = "text" | "json";
+
+/**
  * What a spoken reply contains when the text is longer than `max_chars`.
  */
 export type LongReplyMode = "excerpt" | "summary" | "text_only";
@@ -1596,6 +1636,84 @@ export type LoopStatus = "active" | "paused" | "completed" | "stopped";
  * Transport security of an IMAP or SMTP connection.
  */
 export type MailSecurity = "tls" | "starttls" | "none";
+
+/**
+ * Outcome of one maintenance run. In a dry run the counts are what a real run would
+ * delete and `db_bytes_freed` is an estimate.
+ */
+export type MaintenanceReport = { started_at: string, finished_at: string, trigger: MaintenanceTrigger, dry_run: boolean, 
+/**
+ * Archived threads whose history was pruned.
+ */
+sessions_pruned: number, events_deleted: number, 
+/**
+ * Search index rows (of pruned threads and of threads or bots deleted earlier).
+ */
+search_rows_deleted: number, checkpoints_deleted: number, 
+/**
+ * Deliverable links of pruned threads (the files themselves are never deleted).
+ */
+deliverables_deleted: number, inbox_items_deleted: number, queue_rows_deleted: number, audit_rows_deleted: number, media_files_deleted: number, media_bytes_deleted: number, 
+/**
+ * Bytes of `hespa.db` pages freed by this run (reused by SQLite or returned to the
+ * file system by vacuum).
+ */
+db_bytes_freed: number, 
+/**
+ * Size of `hespa.db` after the run.
+ */
+db_size_bytes: number, 
+/**
+ * The file was compacted (incremental or full vacuum).
+ */
+vacuumed: boolean, 
+/**
+ * Steps that failed; the rest of the run still completed.
+ */
+errors?: Array<string>, };
+
+/**
+ * Maintenance state shown by `hespa maintenance status`, the TUI and the Web PWA.
+ */
+export type MaintenanceStatus = { 
+/**
+ * Effective `[retention]` settings.
+ */
+config: RetentionConfig, 
+/**
+ * A run is in progress.
+ */
+running: boolean, 
+/**
+ * The latest run that changed something (not a dry run).
+ */
+last_run: MaintenanceReport | null, 
+/**
+ * The report of the request that produced this snapshot (a dry run included).
+ */
+report: MaintenanceReport | null, 
+/**
+ * When the daily run is due next (`None` while `enabled = false`).
+ */
+next_run_at: string | null, 
+/**
+ * Current size of `hespa.db` (without the WAL file).
+ */
+db_size_bytes: number, 
+/**
+ * Free pages inside `hespa.db` that a vacuum could return to the file system.
+ */
+db_free_bytes: number, 
+/**
+ * `hespa.db` uses incremental auto-vacuum (otherwise freed pages are only reused;
+ * `hespa maintenance run --vacuum` converts it once).
+ */
+incremental_vacuum: boolean, };
+
+/**
+ * What started a maintenance run.
+ */
+export type MaintenanceTrigger = "scheduled" | "manual";
 
 /**
  * Matrix bridge (`[matrix]`): plain Client-Server API over HTTPS (`/sync` long-poll).
@@ -2481,6 +2599,44 @@ reset: boolean,
 context?: Array<SessionEvent>, };
 
 /**
+ * `[retention]` section of `config.toml`. Every age is in days; `0` keeps that kind of
+ * data forever.
+ */
+export type RetentionConfig = { 
+/**
+ * Run maintenance automatically once a day. `hespa maintenance run` works either way.
+ */
+enabled: boolean, 
+/**
+ * Opt-in: archived, unpinned threads idle for this many days lose their chat history
+ * (events, search index, checkpoints, deliverable links); the thread itself stays with
+ * a note. `0` (the default) never deletes conversation history.
+ */
+archived_history_days: number, 
+/**
+ * Read Inbox items older than this are deleted (unread items are kept).
+ */
+read_inbox_days: number, 
+/**
+ * Delivered or failed entries of the message dispatch queue older than this.
+ */
+finished_queue_days: number, 
+/**
+ * Audit trail entries older than this.
+ */
+audit_days: number, 
+/**
+ * Files received from channel bridges (`<data_dir>/media`) older than this that no
+ * remaining thread history shows (their thread was deleted or its history pruned).
+ */
+media_days: number, 
+/**
+ * `PRAGMA optimize` and, on databases in incremental auto-vacuum mode, returning freed
+ * pages to the file system after each run.
+ */
+vacuum: boolean, };
+
+/**
  * Unsent diff review of a session's worktree: inline comments, the summary and the
  * files marked as seen. Stored by the daemon per session, so it survives reloads and
  * is shared between the TUI and the Web PWA; cleared when the review is sent.
@@ -2566,7 +2722,7 @@ priority?: NotifyPriority, } | { "type": "channel_delivery", delivery: ChannelDe
 /**
  * Set when the peer answered `RemoteSubscribe::tail` with a window.
  */
-window?: ReplayWindow | null, } | { "type": "remote_older_events", host_name: string, session_id: string, before_seq: number, events: Array<SessionEvent>, has_older: boolean, } | { "type": "remote_event", host_name: string, event: SessionEvent, } | { "type": "quota_stats", stats: QuotaStats, } | { "type": "goal_updated", session_id: string, goal: SessionGoal | null, } | { "type": "loop_updated", session_id: string, session_loop: SessionLoop | null, } | { "type": "kanban_board", board: string, tasks: Array<KanbanTask>, } | { "type": "kanban_task_detail", task: KanbanTask, comments: Array<KanbanComment>, } | { "type": "kanban_task_updated", task: KanbanTask, } | { "type": "kanban_task_deleted", task_id: string, } | { "type": "btw_reply", session_id: string, question: string, answer: string, error: string | null, } | { "type": "background_started", session: Session, } | { "type": "handoff_result", session_id: string, target: HandoffTarget, ok: boolean, detail: string, } | { "type": "session_exported", session_id: string, format: ExportFormat, filename: string, content: string, redacted_count: number, } | { "type": "context_ref_completions", prefix: string, items: Array<ContextRefSuggestion>, } | { "type": "hooks_list", hooks: Array<HookConfig>, } | { "type": "config_issues", issues: Array<ConfigIssue>, } | { "type": "hook_tested", id: string, ok: boolean, detail: string, } | { "type": "worktree_diff_files", session_id: string, branch: string, base_branch: string, files: Array<WorktreeDiffFile>, pr_url: string | null, } | { "type": "worktree_pr_opened", session_id: string, task_id: string | null, pr_url: string, output: string, } | { "type": "epic_planned", session: Session, board: string, } | { "type": "playbooks_list", playbooks: Array<PlaybookSummary>, capabilities: PlaybookCapabilities, } | { "type": "playbook_detail", summary: PlaybookSummary, handbook_md: string, guides: Array<PlaybookGuideSummary>, observations: Array<PlaybookObservationSummary>, queue_lines: Array<string>, } | { "type": "playbook_doc", playbook: string, rel_path: string, content: string, } | { "type": "playbook_search_results", playbook: string, query: string, hits: Array<PlaybookSearchHit>, } | { "type": "playbook_ingest_progress", progress: PlaybookIngestProgress, } | { "type": "playbook_consult_result", playbook: string, question: string, answer: string, citations: Array<PlaybookSearchHit>, } | { "type": "bot_sandboxes", sandboxes: Array<BotSandboxConfig>, } | { "type": "host_auth_updated", host_id: string, auth_token_env: string | null, } | { "type": "pairing_codes", codes: Array<ChannelPairingCode>, } | { "type": "identity_links", groups: Array<IdentityGroup>, } | { "type": "chat_retargeted", channel: ChannelKind, chat_id: string, bot_id: string, session_id: string, } | { "type": "pairing_resolved", code: string, approved: boolean, channel: ChannelKind, external_id: string, 
+window?: ReplayWindow | null, } | { "type": "remote_older_events", host_name: string, session_id: string, before_seq: number, events: Array<SessionEvent>, has_older: boolean, } | { "type": "remote_event", host_name: string, event: SessionEvent, } | { "type": "quota_stats", stats: QuotaStats, } | { "type": "goal_updated", session_id: string, goal: SessionGoal | null, } | { "type": "loop_updated", session_id: string, session_loop: SessionLoop | null, } | { "type": "kanban_board", board: string, tasks: Array<KanbanTask>, } | { "type": "kanban_task_detail", task: KanbanTask, comments: Array<KanbanComment>, } | { "type": "kanban_task_updated", task: KanbanTask, } | { "type": "kanban_task_deleted", task_id: string, } | { "type": "btw_reply", session_id: string, question: string, answer: string, error: string | null, } | { "type": "background_started", session: Session, } | { "type": "handoff_result", session_id: string, target: HandoffTarget, ok: boolean, detail: string, } | { "type": "session_exported", session_id: string, format: ExportFormat, filename: string, content: string, redacted_count: number, } | { "type": "context_ref_completions", prefix: string, items: Array<ContextRefSuggestion>, } | { "type": "hooks_list", hooks: Array<HookConfig>, } | { "type": "config_issues", issues: Array<ConfigIssue>, } | { "type": "maintenance_status", status: MaintenanceStatus, } | { "type": "hook_tested", id: string, ok: boolean, detail: string, } | { "type": "worktree_diff_files", session_id: string, branch: string, base_branch: string, files: Array<WorktreeDiffFile>, pr_url: string | null, } | { "type": "worktree_pr_opened", session_id: string, task_id: string | null, pr_url: string, output: string, } | { "type": "epic_planned", session: Session, board: string, } | { "type": "playbooks_list", playbooks: Array<PlaybookSummary>, capabilities: PlaybookCapabilities, } | { "type": "playbook_detail", summary: PlaybookSummary, handbook_md: string, guides: Array<PlaybookGuideSummary>, observations: Array<PlaybookObservationSummary>, queue_lines: Array<string>, } | { "type": "playbook_doc", playbook: string, rel_path: string, content: string, } | { "type": "playbook_search_results", playbook: string, query: string, hits: Array<PlaybookSearchHit>, } | { "type": "playbook_ingest_progress", progress: PlaybookIngestProgress, } | { "type": "playbook_consult_result", playbook: string, question: string, answer: string, citations: Array<PlaybookSearchHit>, } | { "type": "bot_sandboxes", sandboxes: Array<BotSandboxConfig>, } | { "type": "host_auth_updated", host_id: string, auth_token_env: string | null, } | { "type": "pairing_codes", codes: Array<ChannelPairingCode>, } | { "type": "identity_links", groups: Array<IdentityGroup>, } | { "type": "chat_retargeted", channel: ChannelKind, chat_id: string, bot_id: string, session_id: string, } | { "type": "pairing_resolved", code: string, approved: boolean, channel: ChannelKind, external_id: string, 
 /**
  * `true` when the daemon saved the approved id into the `config.toml` allowlist.
  */
