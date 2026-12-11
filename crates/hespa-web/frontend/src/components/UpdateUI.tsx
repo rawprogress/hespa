@@ -138,11 +138,11 @@ function PhaseDot({ st }: { st: UpdateStatus }) {
       className={cn(
         "h-1.5 w-1.5 shrink-0 rounded-full",
         st.phase === "error"
-          ? "bg-amber-500"
+          ? "bg-warning"
           : st.phase === "available" || st.phase === "ready"
-            ? "bg-sky-500"
+            ? "bg-signal"
             : st.phase === "up_to_date"
-              ? "bg-emerald-500"
+              ? "bg-success"
               : "bg-muted-foreground/50"
       )}
     />
@@ -173,11 +173,11 @@ export function UpdateIndicator() {
       className={cn(
         "inline-flex h-8 min-w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-2 text-2xs font-medium transition-colors sm:h-7 sm:min-w-7 sm:px-2.5",
         kind === "update" &&
-          "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/15 dark:text-sky-300",
+          "border-signal/30 bg-signal-soft text-signal hover:bg-signal-soft ",
         kind === "busy" &&
           "border-border bg-secondary/60 text-muted-foreground hover:text-foreground",
         kind === "error" &&
-          "border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/15 dark:text-amber-400"
+          "border-warning/30 bg-warning-soft text-warning hover:bg-warning-soft "
       )}
     >
       {kind === "busy" ? (
@@ -262,7 +262,7 @@ export function UpdatesDialog() {
                   {st.latest_version ? displayVersion(st.latest_version) : "—"}
                 </span>
                 {newer && (
-                  <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1 text-2xs font-medium text-sky-700 dark:text-sky-300">
+                  <span className="rounded border border-signal/30 bg-signal-soft px-1 text-2xs font-medium text-signal">
                     new
                   </span>
                 )}
@@ -282,7 +282,7 @@ export function UpdatesDialog() {
             </div>
 
             {st.phase === "error" && st.error && (
-              <div className="flex gap-2 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+              <div className="flex gap-2 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2.5 text-xs text-warning ">
                 <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
                 <span className="min-w-0 break-words">{st.error}</span>
               </div>
@@ -450,9 +450,9 @@ export function UpdateReloadNotice() {
     <div
       role="status"
       aria-live="polite"
-      className="flex items-center gap-2.5 rounded-lg border border-sky-500/35 bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg"
+      className="flex items-center gap-2.5 rounded-lg border border-signal/30 bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg"
     >
-      <CircleArrowUp className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+      <CircleArrowUp className="h-3.5 w-3.5 shrink-0 text-signal" />
       <span className="flex-1">
         {daemonDowngraded ? "Hespa now runs" : "Hespa was updated to"}{" "}
         <span className="font-mono tabular-nums">{displayVersion(daemonUpdatedTo)}</span>

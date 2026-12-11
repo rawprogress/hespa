@@ -211,7 +211,7 @@ export function NeedsYouView() {
         summary={
           <>
             {total} waiting
-            {urgent > 0 && <span className="text-amber-600 dark:text-amber-400"> · {urgent} urgent</span>}
+            {urgent > 0 && <span className="text-warning"> · {urgent} urgent</span>}
           </>
         }
         onRefresh={() => refreshNeedsYou(true)}
@@ -226,7 +226,7 @@ export function NeedsYouView() {
             <span
               className={cn(
                 "h-1.5 w-1.5 shrink-0 rounded-full",
-                h.connected ? "bg-emerald-500" : "bg-destructive"
+                h.connected ? "bg-success" : "bg-destructive"
               )}
             />
             <span className="truncate">{h.name}</span>
@@ -351,7 +351,7 @@ function NeedsYouRow({ item, now }: { item: NeedsYouItem; now: number }) {
     <article
       className={cn(
         "space-y-2 rounded-xl border bg-card p-3.5",
-        item.urgency === "high" ? "border-amber-500/40" : "border-border"
+        item.urgency === "high" ? "border-warning/30" : "border-border"
       )}
     >
       <NeedsYouMeta item={item} now={now} />
@@ -550,7 +550,7 @@ function ProgressBar({ percent, warn }: { percent: number; warn?: boolean }) {
       <span
         className={cn(
           "absolute inset-y-0 left-0 rounded-full",
-          warn ? "bg-amber-500" : "bg-foreground/60"
+          warn ? "bg-warning" : "bg-foreground/60"
         )}
         style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
       />
@@ -697,9 +697,9 @@ function TurnRow({ turn, now }: { turn: MissionTurn; now: number }) {
     <Row actions={<StopButton label="Interrupt" onClick={() => interrupt(turn.session_id)} />}>
       <div className="flex min-w-0 items-center gap-2">
         {waiting ? (
-          <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" title="Waiting for you" />
+          <span className="h-2 w-2 shrink-0 rounded-full bg-warning" title="Waiting for you" />
         ) : (
-          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-sky-400" />
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-signal" />
         )}
         <RowTitle onOpen={() => openSession(turn.session_id, turn.bot_id)}>
           {turn.bot_name}

@@ -170,7 +170,7 @@ function PairingPanel({
         </button>
       </div>
       {(pairing.warnings ?? []).map((w) => (
-        <div key={w} className="flex w-full gap-2 text-xs text-amber-600 dark:text-amber-400">
+        <div key={w} className="flex w-full gap-2 text-xs text-warning">
           <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="min-w-0 break-words">{w}</span>
         </div>
@@ -233,7 +233,7 @@ function StatusRow({ label, value, ok }: { label: string; value: string; ok?: bo
       >
         {ok !== undefined && (
           <span
-            className={cn("h-1.5 w-1.5 rounded-full", ok ? "bg-emerald-500" : "bg-muted-foreground/50")}
+            className={cn("h-1.5 w-1.5 rounded-full", ok ? "bg-success" : "bg-muted-foreground/50")}
           />
         )}
         {value}

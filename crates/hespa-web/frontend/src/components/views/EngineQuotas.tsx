@@ -12,8 +12,8 @@ import type { EngineQuota, QuotaWindow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const BAR_TONE: Record<QuotaTone, string> = {
-  ok: "bg-sky-500",
-  near: "bg-amber-500",
+  ok: "bg-signal",
+  near: "bg-warning",
   limited: "bg-destructive",
   muted: "bg-muted-foreground/40",
 };
@@ -41,7 +41,7 @@ function WindowRow({ w, now }: { w: QuotaWindow; now: number }) {
         <span
           className={cn(
             "shrink-0 font-mono tabular-nums",
-            tone === "limited" ? "text-destructive" : tone === "near" ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"
+            tone === "limited" ? "text-destructive" : tone === "near" ? "text-warning" : "text-muted-foreground"
           )}
         >
           {used == null ? "n/a" : `${Math.round(used)}%`}
@@ -76,7 +76,7 @@ export function EngineQuotaCard({ quota, now }: { quota: EngineQuota; now: numbe
         <Badge variant={statusVariant}>{engineStatusLabel(quota)}</Badge>
       </div>
       {quota.observed_at != null && (
-        <div className={cn("font-mono text-2xs tabular-nums", quota.stale ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")}>
+        <div className={cn("font-mono text-2xs tabular-nums", quota.stale ? "text-warning" : "text-muted-foreground")}>
           observed {quotaAge(quota.observed_at, now)}
           {quota.stale ? " · stale" : ""}
         </div>

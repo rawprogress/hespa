@@ -60,12 +60,12 @@ import {
 const BOARD_COLUMNS: { id: KanbanStatus; label: string; dot: string }[] = [
   { id: "planned", label: "Planned", dot: "border border-dashed border-muted-foreground/70" },
   { id: "todo", label: "Todo", dot: "bg-muted-foreground/50" },
-  { id: "ready", label: "Ready", dot: "bg-sky-500" },
-  { id: "running", label: "Running", dot: "bg-amber-500" },
+  { id: "ready", label: "Ready", dot: "bg-signal" },
+  { id: "running", label: "Running", dot: "bg-warning" },
   { id: "review", label: "Review", dot: "bg-violet-500" },
-  { id: "awaiting_ci", label: "Awaiting CI", dot: "bg-sky-500/60" },
+  { id: "awaiting_ci", label: "Awaiting CI", dot: "bg-signal-soft" },
   { id: "blocked", label: "Blocked", dot: "bg-destructive" },
-  { id: "done", label: "Done", dot: "bg-emerald-500" },
+  { id: "done", label: "Done", dot: "bg-success" },
 ];
 
 export function KanbanView() {
@@ -649,7 +649,7 @@ export function KanbanView() {
                               <Button
                                 variant="outline"
                                 size="xs"
-                                className="border-amber-500/40 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200"
+                                className="border-warning/30 bg-warning-soft text-warning hover:bg-warning-soft hover:text-warning  dark:hover:text-warning"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   openTaskDetail(task, { focusReply: true });
@@ -666,7 +666,7 @@ export function KanbanView() {
                             className={cn(
                               "rounded border px-2 py-1.5 text-2xs leading-snug line-clamp-2 whitespace-pre-wrap break-words",
                               task.status === "blocked"
-                                ? "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                                ? "border-warning/30 bg-warning-soft text-warning "
                                 : "border-destructive/30 bg-destructive/10 font-mono text-destructive"
                             )}
                           >
@@ -1048,10 +1048,10 @@ export function KanbanView() {
                 {(selectedKanbanTask.task.status === "blocked" ||
                   selectedKanbanTask.task.status === "review" ||
                   Boolean(selectedKanbanTask.task.last_error)) && (
-                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.08] p-3.5 space-y-3">
+                  <div className="rounded-xl border border-warning/30 bg-warning/[0.08] p-3.5 space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-warning ">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
                         <span>
                           {selectedKanbanTask.task.status === "blocked"
                             ? "Needs Decision · Blocked"
@@ -1064,7 +1064,7 @@ export function KanbanView() {
                     </div>
 
                     {selectedKanbanTask.task.last_error ? (
-                      <div className="rounded-lg border border-amber-500/25 bg-background/85 px-3 py-2.5 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words select-text">
+                      <div className="rounded-lg border border-warning/30 bg-background/85 px-3 py-2.5 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words select-text">
                         {selectedKanbanTask.task.last_error}
                       </div>
                     ) : (
@@ -1078,7 +1078,7 @@ export function KanbanView() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label
                           htmlFor="kanban-answer-resume"
-                          className="text-2xs font-medium uppercase tracking-wider text-amber-800/90 dark:text-amber-300/90"
+                          className="text-2xs font-medium uppercase tracking-wider text-warning/90 /90"
                         >
                           Answer &amp; Resume
                         </label>
@@ -1310,7 +1310,7 @@ export function KanbanView() {
 
                 {parkOf(selectedKanbanTask.task) && (
                   <div className="flex items-start gap-2 rounded-lg border border-border bg-card p-2.5 text-xs">
-                    <PauseCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <PauseCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
                     <div className="min-w-0">
                       <div className="font-medium text-foreground">
                         {parkStatusLine(parkOf(selectedKanbanTask.task)!)}

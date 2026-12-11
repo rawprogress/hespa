@@ -41,7 +41,7 @@ export function useNowTicker(active: boolean): number {
 /** Text color for a task status label: destructive for failures, muted amber for `lost`. */
 export function statusTextClass(tone: TaskStatusTone | "unknown"): string {
   if (tone === "error") return "text-destructive";
-  if (tone === "warning") return "text-amber-600 dark:text-amber-400";
+  if (tone === "warning") return "text-warning";
   return "text-muted-foreground";
 }
 
@@ -53,11 +53,11 @@ export function TaskStatusIcon({
   className?: string;
 }) {
   const base = cn("h-3.5 w-3.5 shrink-0", className);
-  if (tone === "running") return <Loader2 className={cn(base, "animate-spin text-sky-400")} />;
-  if (tone === "success") return <Check className={cn(base, "text-emerald-500")} />;
+  if (tone === "running") return <Loader2 className={cn(base, "animate-spin text-signal")} />;
+  if (tone === "success") return <Check className={cn(base, "text-success")} />;
   if (tone === "error") return <X className={cn(base, "text-destructive")} />;
   if (tone === "warning") {
-    return <AlertTriangle className={cn(base, "text-amber-600 dark:text-amber-400")} />;
+    return <AlertTriangle className={cn(base, "text-warning")} />;
   }
   if (tone === "unknown") return <CircleDashed className={cn(base, "text-muted-foreground")} />;
   return <Ban className={cn(base, "text-muted-foreground")} />;
@@ -228,7 +228,7 @@ export function BackgroundTasksChip() {
           title="Running subagents & background tasks"
           className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 font-mono text-2xs text-muted-foreground transition-colors hover:border-ring/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer data-[state=open]:bg-accent data-[state=open]:text-foreground sm:h-7"
         >
-          <Loader2 className="h-3 w-3 animate-spin text-sky-400" aria-hidden />
+          <Loader2 className="h-3 w-3 animate-spin text-signal" aria-hidden />
           <span className="tabular-nums sm:hidden">{counts.total}</span>
           <span className="hidden tabular-nums sm:inline">{label}</span>
         </button>

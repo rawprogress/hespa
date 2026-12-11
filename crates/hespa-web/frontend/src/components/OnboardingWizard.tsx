@@ -284,9 +284,9 @@ export function OnboardingWizard() {
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-xs font-medium text-foreground">
                           {eng.available && eng.logged_in ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                            <CheckCircle2 className="h-3.5 w-3.5 text-success" />
                           ) : eng.available ? (
-                            <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
+                            <AlertTriangle className="h-3.5 w-3.5 text-warning" />
                           ) : (
                             <CircleDashed className="h-3.5 w-3.5 text-muted-foreground" />
                           )}
@@ -296,9 +296,9 @@ export function OnboardingWizard() {
                           className={cn(
                             "rounded-full px-2 py-0.5 font-mono text-2xs",
                             eng.available && eng.logged_in
-                              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                              ? "bg-success-soft text-success"
                               : eng.available
-                                ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                                ? "bg-warning-soft text-warning"
                                 : "bg-secondary text-muted-foreground"
                           )}
                         >
@@ -323,7 +323,7 @@ export function OnboardingWizard() {
                           >
                             {copiedKey === eng.engine ? (
                               <>
-                                <Check className="h-3 w-3 text-emerald-500" />
+                                <Check className="h-3 w-3 text-success" />
                                 Copied
                               </>
                             ) : (
@@ -344,7 +344,7 @@ export function OnboardingWizard() {
                       {endpointState === "missing" ? (
                         <CircleDashed className="h-3.5 w-3.5 text-muted-foreground" />
                       ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-success" />
                       )}
                       <span>OpenAI-compatible endpoint</span>
                     </div>
@@ -353,7 +353,7 @@ export function OnboardingWizard() {
                         "rounded-full px-2 py-0.5 font-mono text-2xs",
                         endpointState === "missing"
                           ? "bg-secondary text-muted-foreground"
-                          : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                          : "bg-success-soft text-success"
                       )}
                     >
                       {endpointState === "missing" ? "needs OpenCode" : "via OpenCode"}

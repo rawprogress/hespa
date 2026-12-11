@@ -187,7 +187,7 @@ export function HubDialog() {
               {overview.hosts.map((h) => (
                 <li key={h.name} className="flex items-center gap-2 text-sm">
                   {h.connected ? (
-                    <CircleDot className="h-3.5 w-3.5 text-emerald-500" />
+                    <CircleDot className="h-3.5 w-3.5 text-success" />
                   ) : (
                     <Circle className="h-3.5 w-3.5 text-muted-foreground" />
                   )}

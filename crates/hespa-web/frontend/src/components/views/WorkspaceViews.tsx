@@ -870,7 +870,7 @@ export function QuotaView() {
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
                     <div
-                      className="h-full rounded-full bg-emerald-500 transition-all"
+                      className="h-full rounded-full bg-success transition-all"
                       style={{ width: `${cachePct}%` }}
                     />
                   </div>
@@ -890,8 +890,8 @@ export function QuotaView() {
                         clampedUtil >= 90
                           ? "bg-destructive"
                           : clampedUtil >= 75
-                            ? "bg-amber-500"
-                            : "bg-sky-500"
+                            ? "bg-warning"
+                            : "bg-signal"
                       }`}
                       style={{ width: `${clampedUtil}%` }}
                     />
@@ -956,7 +956,7 @@ export function QuotaView() {
                             </div>
                             <div className="h-1.5 overflow-hidden rounded-full bg-secondary" title="Relative tokens">
                               <div
-                                className="h-full rounded-full bg-sky-500/80"
+                                className="h-full rounded-full bg-signal-soft"
                                 style={{ width: `${tokPct}%` }}
                               />
                             </div>

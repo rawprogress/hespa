@@ -94,7 +94,7 @@ function SignInScreen({
             role="alert"
             className="mb-5 flex gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-sm"
           >
-            <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+            <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
             <div className="space-y-1">
               <p>{text.body}</p>
               {detail && <p className="text-muted-foreground">{detail}</p>}

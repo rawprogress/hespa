@@ -160,7 +160,7 @@ export function EndpointBotFields({
             {models.length} models at {endpointHost(url)}
             {endpointModels.cached ? " (cached)" : ""}
             {noTools > 0 && (
-              <span className="text-amber-600 dark:text-amber-400">
+              <span className="text-warning">
                 {" "}
                 · {noTools} without tool calling
               </span>
@@ -197,7 +197,7 @@ export function EndpointBotFields({
                   )}
                   <span
                     className={`shrink-0 text-2xs ${
-                      lacksTools(m) ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"
+                      lacksTools(m) ? "text-warning" : "text-muted-foreground"
                     }`}
                   >
                     {capabilityHint(m)}
@@ -225,7 +225,7 @@ export function EndpointBotFields({
           spellCheck={false}
         />
         {selected && lacksTools(selected) && (
-          <p className="flex items-center gap-1.5 text-2xs text-amber-600 dark:text-amber-400">
+          <p className="flex items-center gap-1.5 text-2xs text-warning">
             <AlertCircle className="h-3.5 w-3.5" />
             This model cannot call tools: agent turns need tool calling.
           </p>

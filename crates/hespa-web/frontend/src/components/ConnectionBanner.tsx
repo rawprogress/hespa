@@ -28,7 +28,7 @@ export function ConnectionBanner() {
     <div
       role="status"
       aria-live="polite"
-      className="flex shrink-0 items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-center text-xs text-amber-700 dark:text-amber-400"
+      className="flex shrink-0 items-center justify-center gap-2 border-b border-warning/30 bg-warning-soft px-4 py-1.5 text-center text-xs text-warning"
     >
       <WifiOff aria-hidden className="h-3.5 w-3.5 shrink-0" />
       <span>

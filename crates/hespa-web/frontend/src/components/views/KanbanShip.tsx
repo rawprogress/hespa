@@ -149,7 +149,7 @@ function PrLink({ task, ship, className }: { task: KanbanTask; ship: KanbanShipS
       onClick={(e) => e.stopPropagation()}
       className={
         className ??
-        "inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-2xs text-sky-500 hover:underline"
+        "inline-flex items-center gap-1 rounded-md border border-signal/30 bg-signal-soft px-1.5 py-0.5 font-mono text-2xs text-signal hover:underline"
       }
     >
       {label}
@@ -404,7 +404,7 @@ export function KanbanShipSection({
               <PrLink
                 task={task}
                 ship={ship}
-                className="inline-flex items-center gap-1 font-mono text-sky-500 hover:underline"
+                className="inline-flex items-center gap-1 font-mono text-signal hover:underline"
               />
             ) : ship.pr_number != null ? (
               <span className="font-mono">#{ship.pr_number}</span>

@@ -1111,7 +1111,7 @@ export function WorkspaceModals() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Target className="h-4 w-4 text-sky-400" />
+              <Target className="h-4 w-4 text-signal" />
               Configure Autonomous Goal (/goal)
             </DialogTitle>
             <DialogDescription>
@@ -1197,7 +1197,7 @@ export function WorkspaceModals() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Repeat className="h-4 w-4 text-sky-400" />
+              <Repeat className="h-4 w-4 text-signal" />
               Configure Recurring Loop (/loop)
             </DialogTitle>
             <DialogDescription>
@@ -1640,7 +1640,7 @@ function RewindPreviewBody({ preview }: { preview: RewindPreviewState }) {
           {preview.files.length > 0 && (
             <>
               {" "}
-              (<span className="text-emerald-500">+{additions}</span>{" "}
+              (<span className="text-success">+{additions}</span>{" "}
               <span className="text-destructive">−{deletions}</span>). Untracked
               files are kept.
             </>
@@ -1655,7 +1655,7 @@ function RewindPreviewBody({ preview }: { preview: RewindPreviewState }) {
               <summary className="flex cursor-pointer items-center gap-2 px-2.5 py-1.5 text-xs">
                 <span className="w-4 font-mono text-muted-foreground">{f.status}</span>
                 <span className="min-w-0 flex-1 truncate font-mono text-foreground">{f.path}</span>
-                <span className="font-mono text-emerald-500">+{f.additions}</span>
+                <span className="font-mono text-success">+{f.additions}</span>
                 <span className="font-mono text-destructive">−{f.deletions}</span>
               </summary>
               {f.patch ? (

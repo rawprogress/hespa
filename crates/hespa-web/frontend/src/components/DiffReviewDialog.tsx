@@ -284,7 +284,7 @@ export function DiffReviewDialog() {
         {/* Top Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 pr-11">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <GitBranch className="h-4 w-4 text-sky-400 shrink-0" />
+            <GitBranch className="h-4 w-4 text-signal shrink-0" />
             <span className="font-mono text-xs font-semibold text-foreground">
               {diffReview?.branch || "worktree"}
             </span>
@@ -307,7 +307,7 @@ export function DiffReviewDialog() {
                 href={diffReview.prUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-2xs text-sky-500 hover:underline"
+                className="inline-flex items-center gap-1 rounded-md border border-signal/30 bg-signal-soft px-2 py-0.5 font-mono text-2xs text-signal hover:underline"
               >
                 PR
                 <ExternalLink className="h-3 w-3" />
@@ -368,7 +368,7 @@ export function DiffReviewDialog() {
                   >
                     <span className={cn("flex min-w-0 items-center gap-1.5", seen && !active && "opacity-60")}>
                       {seen ? (
-                        <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-label="seen" />
+                        <Check className="h-3.5 w-3.5 shrink-0 text-success" aria-label="seen" />
                       ) : (
                         <FileCode2 className="h-3.5 w-3.5 shrink-0" />
                       )}
@@ -376,7 +376,7 @@ export function DiffReviewDialog() {
                     </span>
                     <span className="flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums">
                       {cCount > 0 && <Badge variant="warning">{cCount}</Badge>}
-                      <span className="text-emerald-500">+{f.additions}</span>
+                      <span className="text-success">+{f.additions}</span>
                       <span className="text-destructive">-{f.deletions}</span>
                     </span>
                   </button>
@@ -443,9 +443,9 @@ export function DiffReviewDialog() {
                             }}
                             className={cn(
                               "group flex items-start gap-2 px-3 py-0.5 whitespace-pre",
-                              line.kind === "add" && "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+                              line.kind === "add" && "bg-success-soft text-success",
                               line.kind === "del" && "bg-destructive/12 text-destructive",
-                              line.kind === "hunk" && "bg-sky-500/10 text-sky-600 dark:text-sky-400 py-1",
+                              line.kind === "hunk" && "bg-signal-soft text-signal py-1",
                               line.kind === "meta" && "text-muted-foreground/70",
                               isCommentable && "cursor-pointer hover:bg-accent/40"
                             )}
@@ -465,10 +465,10 @@ export function DiffReviewDialog() {
                           {lineComments.map((c, ci) => (
                             <div
                               key={ci}
-                              className="mx-12 my-1.5 flex items-start justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 font-sans text-xs text-foreground"
+                              className="mx-12 my-1.5 flex items-start justify-between gap-2 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 font-sans text-xs text-foreground"
                             >
                               <div>
-                                <span className="font-mono text-2xs font-semibold text-amber-600 dark:text-amber-400">
+                                <span className="font-mono text-2xs font-semibold text-warning">
                                   {c.file}:{c.side === "old" ? `-${c.line}` : c.line}
                                 </span>
                                 <p className="mt-0.5 whitespace-pre-wrap">{c.body}</p>

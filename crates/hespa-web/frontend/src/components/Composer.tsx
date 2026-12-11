@@ -46,6 +46,10 @@ import type {
 import { cn } from "@/lib/utils";
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+/** Quiet ghost select in the composer footer (model, effort, permission mode). */
+const COMPOSER_SELECT =
+  "h-8 shrink-0 appearance-none rounded-md border border-transparent bg-transparent bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_7px_center] bg-no-repeat pl-2 pr-6 text-xs text-muted-foreground transition-colors duration-100 hover:bg-accent hover:text-foreground cursor-pointer disabled:opacity-50 sm:h-7";
 const PASTE_COLLAPSE_MIN_LINES = 4;
 const PASTE_COLLAPSE_MIN_CHARS = 300;
 
@@ -584,16 +588,16 @@ export function Composer({
   const activeEngineBadge = activeBot ? botEngineTag(activeBot) : shortEngine("claude_code");
 
   return (
-    <div className="shrink-0 bg-background pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-1 sm:px-6">
-      <div className="relative mx-auto w-full max-w-[780px] space-y-2">
+    <div className="shrink-0 bg-background pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-1 sm:px-8 sm:pb-3">
+      <div className="relative mx-auto w-full max-w-[776px] space-y-2">
         {/* Live Goal & Loop Dock */}
         {(showGoal || showLoop || activePark) && activeSessionId && (
           <div className="flex flex-col gap-1.5">
             {activePark && (
-              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-sm shadow-xs">
                 <Badge variant="warning">
                   <PauseCircle className="h-3 w-3" />
-                  WAITING
+                  Waiting
                 </Badge>
                 <span className="font-medium text-foreground">{parkStatusLine(activePark)}</span>
                 <span className="truncate text-muted-foreground">
@@ -602,11 +606,11 @@ export function Composer({
               </div>
             )}
             {showGoal && activeGoal && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-sm shadow-xs">
                 <div className="flex min-w-0 items-center gap-2">
                   <Badge variant={activeGoal.status === "paused" ? "warning" : "info"}>
                     <Target className="h-3 w-3" />
-                    GOAL {activeGoal.turns_used}/{activeGoal.max_turns}
+                    Goal {activeGoal.turns_used}/{activeGoal.max_turns}
                   </Badge>
                   <span className="truncate font-medium text-foreground">
                     {activeGoal.objective}
@@ -658,11 +662,11 @@ export function Composer({
             )}
 
             {showLoop && activeLoop && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-sm shadow-xs">
                 <div className="flex min-w-0 items-center gap-2">
                   <Badge variant={activeLoop.status === "paused" ? "warning" : "secondary"}>
                     <Repeat className="h-3 w-3" />
-                    LOOP {activeLoop.ticks_fired}/{activeLoop.max_ticks || "∞"}
+                    Loop {activeLoop.ticks_fired}/{activeLoop.max_ticks || "∞"}
                   </Badge>
                   <span className="truncate text-foreground">{activeLoop.prompt}</span>
                   <span className="font-mono text-2xs text-muted-foreground tabular-nums">
@@ -706,8 +710,8 @@ export function Composer({
 
         {/* Slash Autocomplete Popup */}
         {showSlashPopup && (
-          <div className="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-xl border border-border bg-popover shadow-xl">
-            <div className="flex items-center justify-between border-b border-border px-3 py-1.5 text-2xs font-medium text-muted-foreground">
+          <div className="hespa-menu absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-xl border border-border bg-popover shadow-lg" data-state="open" style={{ transformOrigin: "bottom center" }}>
+            <div className="flex items-center justify-between border-b border-border px-3 py-2 text-2xs font-medium text-subtle-foreground">
               <span>Commands</span>
               <span className="font-mono">{slashMatches.length}</span>
             </div>
@@ -718,12 +722,12 @@ export function Composer({
                   type="button"
                   onClick={() => acceptSlash(idx, true)}
                   className={cn(
-                    "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs cursor-pointer sm:py-1.5",
+                    "flex min-h-10 w-full items-center justify-between gap-2 rounded-md px-2.5 text-left text-sm cursor-pointer sm:min-h-8",
                     idx === slashIdx ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
                   )}
                 >
                   <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="font-mono font-semibold text-foreground">{cmd.name}</span>
+                    <span className="font-mono text-xs font-medium text-foreground">{cmd.name}</span>
                     {cmd.hint && (
                       <span className="hidden font-mono text-2xs text-muted-foreground sm:inline">
                         {cmd.hint}
@@ -740,8 +744,8 @@ export function Composer({
 
         {/* @-ContextRef Popup */}
         {showAtRefPopup && (
-          <div className="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-xl border border-border bg-popover shadow-xl">
-            <div className="flex items-center justify-between border-b border-border px-3 py-1.5 text-2xs font-medium text-muted-foreground">
+          <div className="hespa-menu absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-xl border border-border bg-popover shadow-lg" data-state="open" style={{ transformOrigin: "bottom center" }}>
+            <div className="flex items-center justify-between border-b border-border px-3 py-2 text-2xs font-medium text-subtle-foreground">
               <span>Context References</span>
               <span className="font-mono">{contextRefItems.length}</span>
             </div>
@@ -752,12 +756,12 @@ export function Composer({
                   type="button"
                   onClick={() => acceptAtRef(idx)}
                   className={cn(
-                    "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs cursor-pointer sm:py-1.5",
+                    "flex min-h-10 w-full items-center justify-between gap-2 rounded-md px-2.5 text-left text-sm cursor-pointer sm:min-h-8",
                     idx === atRefIdx ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
                   )}
                 >
                   <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="font-mono font-semibold text-foreground">{item.token}</span>
+                    <span className="font-mono text-xs font-medium text-foreground">{item.token}</span>
                     <span className="truncate text-muted-foreground">{item.label}</span>
                   </span>
                   <Badge variant="outline">{item.kind}</Badge>
@@ -778,7 +782,7 @@ export function Composer({
               void uploadFiles(e.dataTransfer.files);
             }
           }}
-          className="rounded-xl border border-input bg-card p-2.5 shadow-sm transition-colors focus-within:border-ring/60"
+          className="rounded-2xl border border-input bg-card p-2 shadow-sm transition-[border-color,box-shadow] duration-150 focus-within:border-ring/60 focus-within:shadow-md"
         >
           {/* Pending Attachment & Pasted Text Tray */}
           {(attachments.length > 0 || pastedBlocks.length > 0) && (
@@ -891,16 +895,16 @@ export function Composer({
             }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            placeholder={placeholder}
+            placeholder={touchInput && activeBot && !activeRoom && !activeRemote ? `Message ${activeBot.name}…` : placeholder}
             aria-label={placeholder}
             enterKeyHint={touchInput ? "enter" : "send"}
             autoCapitalize="sentences"
-            className="block max-h-[132px] min-h-[28px] w-full resize-none bg-transparent px-1 py-0.5 text-sm leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
+            className="block max-h-[180px] min-h-[28px] w-full resize-none bg-transparent px-2 pb-1 pt-1.5 text-base text-foreground placeholder:text-subtle-foreground focus:outline-none focus-visible:outline-none disabled:opacity-50"
           />
 
           {/* Single-row footer bar — never wraps Send onto a second row */}
-          <div className="mt-2 flex items-center justify-between gap-2">
-            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pr-4 [mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)] sm:pr-0 sm:[mask-image:none]">
+          <div className="mt-1.5 flex items-center justify-between gap-2">
+            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto pr-4 [mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)] sm:pr-0 sm:[mask-image:none]">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -920,9 +924,9 @@ export function Composer({
                 onClick={() => fileInputRef.current?.click()}
                 title="Attach files, images or audio (audio is transcribed; or drag & drop / paste)"
                 aria-label="Attach files"
-                className="min-h-10 min-w-10 sm:min-h-0 sm:min-w-0 sm:h-7 sm:w-7"
+                className="h-9 w-9 shrink-0 sm:h-7 sm:w-7"
               >
-                <Paperclip className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                <Paperclip className="h-4 w-4" />
               </Button>
 
               {activeBot && (
@@ -936,9 +940,9 @@ export function Composer({
                       const label = found ? formatModelOption(found) : nextId || "default";
                       updateActiveBot({ model: nextId }, `Model → ${label}`);
                     }}
-                    className="h-8 max-w-[150px] shrink-0 truncate appearance-none sm:max-w-[200px] rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-2xs text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-7"
+                    className={cn(COMPOSER_SELECT, "max-w-[150px] truncate sm:max-w-[220px]")}
                   >
-                    <option value="">model: default</option>
+                    <option value="">Default model</option>
                     {activeBotModels.map((m) => (
                       <option key={m.id} value={m.id}>
                         {formatModelOption(m)}
@@ -959,14 +963,14 @@ export function Composer({
                         `Effort → ${e.target.value}`
                       )
                     }
-                    className="h-8 shrink-0 appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-2xs text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-7"
+                    className={COMPOSER_SELECT}
                   >
-                    <option value="default">effort: default</option>
-                    <option value="low">effort: low</option>
-                    <option value="medium">effort: medium</option>
-                    <option value="high">effort: high</option>
-                    <option value="xhigh">effort: xhigh</option>
-                    <option value="max">effort: max</option>
+                    <option value="default">Effort: default</option>
+                    <option value="low">Effort: low</option>
+                    <option value="medium">Effort: medium</option>
+                    <option value="high">Effort: high</option>
+                    <option value="xhigh">Effort: extra high</option>
+                    <option value="max">Effort: max</option>
                   </select>
 
                   <select
@@ -978,14 +982,14 @@ export function Composer({
                         `Mode → ${e.target.value}`
                       )
                     }
-                    className="h-8 shrink-0 appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-2xs text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-7"
+                    className={COMPOSER_SELECT}
                   >
-                    <option value="bypassPermissions">mode: bypass</option>
-                    <option value="acceptEdits">mode: acceptEdits</option>
-                    <option value="plan">mode: plan</option>
-                    <option value="manual">mode: manual</option>
-                    <option value="dontAsk">mode: dontAsk</option>
-                    <option value="auto">mode: auto</option>
+                    <option value="bypassPermissions">Bypass permissions</option>
+                    <option value="acceptEdits">Accept edits</option>
+                    <option value="plan">Plan mode</option>
+                    <option value="manual">Ask first</option>
+                    <option value="dontAsk">Don’t ask</option>
+                    <option value="auto">Auto mode</option>
                   </select>
                 </>
               )}
@@ -996,13 +1000,13 @@ export function Composer({
                   onClick={() => setInboxMode(inboxMode === "queue" ? "steer" : "queue")}
                   title="Delivery mode while bot is running"
                   className={cn(
-                    "h-8 shrink-0 rounded-full border px-2.5 font-mono text-2xs cursor-pointer sm:h-7",
+                    "h-8 shrink-0 rounded-md px-2 text-xs capitalize cursor-pointer transition-colors sm:h-7",
                     inboxMode === "steer"
-                      ? "border-amber-500/40 bg-amber-500/10 text-amber-500"
-                      : "border-border bg-background text-muted-foreground"
+                      ? "bg-warning-soft text-warning"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
                   )}
                 >
-                  {inboxMode}
+                  {inboxMode === "steer" ? "Steer" : "Queue"}
                 </button>
               )}
             </div>
@@ -1011,10 +1015,11 @@ export function Composer({
               {!activeRoom && <BackgroundTasksChip />}
               {isRunning && (
                 <Button
-                  variant="destructive"
+                  variant="secondary"
                   size="sm"
                   onClick={interruptActive}
-                  className="min-h-10 sm:min-h-0"
+                  title="Stop the running turn (Esc)"
+                  className="h-9 rounded-full sm:h-8"
                 >
                   <Square className="h-3 w-3 fill-current" />
                   Stop
@@ -1022,18 +1027,17 @@ export function Composer({
               )}
               <Button
                 variant={isReady ? "default" : "secondary"}
-                size="sm"
+                size="icon"
                 disabled={!hasTarget || attachments.some((a) => a.uploading)}
                 onClick={handleSend}
-                className="min-h-10 font-medium sm:min-h-0"
+                aria-label="Send"
+                title="Send (Enter)"
+                className={cn("h-9 w-9 rounded-full sm:h-8 sm:w-8", !isReady && "text-subtle-foreground shadow-none")}
               >
                 {attachments.some((a) => a.uploading) ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <>
-                    <span>Send</span>
-                    <ArrowUp className="h-3.5 w-3.5" />
-                  </>
+                  <ArrowUp className="h-4 w-4" strokeWidth={2.25} />
                 )}
               </Button>
             </div>
@@ -1041,8 +1045,16 @@ export function Composer({
         </div>
 
         {/* Quiet desktop-only shortcut row */}
-        <div className="hidden items-center justify-end px-1 text-2xs text-muted-foreground sm:flex">
-          Enter send · Shift+Enter newline · / commands · @ context · ⌘K palette
+        <div className="hidden h-4 items-center justify-center gap-3 px-1 text-2xs text-subtle-foreground sm:flex">
+          <span>
+            <kbd className="font-medium text-muted-foreground">/</kbd> commands
+          </span>
+          <span>
+            <kbd className="font-medium text-muted-foreground">@</kbd> files and context
+          </span>
+          <span>
+            <kbd className="font-medium text-muted-foreground">Shift Enter</kbd> new line
+          </span>
         </div>
       </div>
     </div>

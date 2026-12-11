@@ -51,9 +51,9 @@ export const FileDiffView = React.memo(function FileDiffView({
   return (
     <div className="space-y-1">
       {showHeading && (
-        <div className="flex min-w-0 items-center gap-2 font-mono text-2xs font-medium text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-2 font-mono text-2xs text-muted-foreground">
           <span className="min-w-0 truncate">{diffHeading(diff)}</span>
-          <span className="shrink-0 tabular-nums text-emerald-600 dark:text-emerald-400">+{stats.add}</span>
+          <span className="shrink-0 tabular-nums text-success">+{stats.add}</span>
           <span className="shrink-0 tabular-nums text-destructive">-{stats.del}</span>
         </div>
       )}

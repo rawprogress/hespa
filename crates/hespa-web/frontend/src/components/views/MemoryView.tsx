@@ -290,7 +290,7 @@ export function MemoryView() {
               <span
                 className={cn(
                   "h-1.5 w-1.5 rounded-full",
-                  autoConfirmMemory ? "bg-emerald-500" : "bg-muted-foreground/50"
+                  autoConfirmMemory ? "bg-success" : "bg-muted-foreground/50"
                 )}
               />
               Auto-confirm: {autoConfirmMemory ? "ON" : "OFF"}

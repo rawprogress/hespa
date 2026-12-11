@@ -43,7 +43,7 @@ function SourceKindBadge({ kind }: { kind: PlaybookSourceKind }) {
     case "video":
       return (
         <Badge variant="outline" className="gap-1 font-mono text-2xs">
-          <Film className="h-3 w-3 text-sky-400" />
+          <Film className="h-3 w-3 text-signal" />
           video
         </Badge>
       );
@@ -57,14 +57,14 @@ function SourceKindBadge({ kind }: { kind: PlaybookSourceKind }) {
     case "document":
       return (
         <Badge variant="outline" className="gap-1 font-mono text-2xs">
-          <FileText className="h-3 w-3 text-amber-400" />
+          <FileText className="h-3 w-3 text-warning" />
           doc
         </Badge>
       );
     case "image":
       return (
         <Badge variant="outline" className="gap-1 font-mono text-2xs">
-          <ImageIcon className="h-3 w-3 text-emerald-400" />
+          <ImageIcon className="h-3 w-3 text-success" />
           image
         </Badge>
       );
@@ -78,7 +78,7 @@ function SourceKindBadge({ kind }: { kind: PlaybookSourceKind }) {
     case "session":
       return (
         <Badge variant="outline" className="gap-1 font-mono text-2xs">
-          <MessageSquare className="h-3 w-3 text-emerald-400" />
+          <MessageSquare className="h-3 w-3 text-success" />
           session
         </Badge>
       );
@@ -438,7 +438,7 @@ export function PlaybooksView() {
         >
           <span className="flex min-w-0 items-center gap-2 truncate">
             {activeProgress.stage !== "error" && (
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-signal" />
             )}
             <span className="font-mono uppercase text-2xs text-muted-foreground">
               {activeProgress.stage}

@@ -1100,7 +1100,7 @@ export function JobsView() {
                               overCap
                                 ? "text-destructive font-medium"
                                 : nearCap
-                                  ? "text-amber-500"
+                                  ? "text-warning"
                                   : "text-muted-foreground"
                             }`}
                           >
@@ -2228,7 +2228,7 @@ export function HooksView() {
                     <div
                       className={`rounded-md border px-2.5 py-1.5 font-mono text-xs ${
                         testRes.ok
-                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                          ? "border-success/30 bg-success-soft text-success"
                           : "border-destructive/30 bg-destructive/10 text-destructive"
                       }`}
                     >

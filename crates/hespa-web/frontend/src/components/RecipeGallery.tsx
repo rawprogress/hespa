@@ -62,12 +62,12 @@ export function RecipeList({
                   {e.recipe.schedule_label}
                 </span>
                 {added && (
-                  <span className="text-2xs text-emerald-600 dark:text-emerald-400">
+                  <span className="text-2xs text-success">
                     added
                   </span>
                 )}
                 {!added && !e.available && (
-                  <span className="inline-flex items-center gap-1 text-2xs text-amber-600 dark:text-amber-400">
+                  <span className="inline-flex items-center gap-1 text-2xs text-warning">
                     <AlertTriangle className="h-3 w-3" />
                     needs {e.missing_bins.join(", ")}
                   </span>

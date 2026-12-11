@@ -14,12 +14,16 @@ import {
   Send,
   Download,
   GitBranch,
+  Hash,
+  Info,
   Kanban,
   ListChecks,
   Loader2,
   Pencil,
+  Plus,
   Repeat,
   RotateCcw,
+  Search,
   Sparkles,
   Target,
   X,
@@ -87,43 +91,52 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
   return (
     <div
       className={cn(
-        "rounded-lg border bg-card/70 transition-colors",
-        item.is_error ? "border-destructive/40" : "border-border"
+        "rounded-lg border transition-colors duration-150",
+        open
+          ? "border-border bg-card shadow-xs"
+          : item.is_error
+            ? "border-destructive/25 bg-danger-soft"
+            : "border-transparent"
       )}
     >
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-accent/50 rounded-lg cursor-pointer"
+        aria-expanded={open}
+        className={cn(
+          "group/tool flex min-h-9 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm cursor-pointer transition-colors duration-100 sm:min-h-8",
+          !open && "hover:bg-accent"
+        )}
       >
         {!hasResult ? (
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-signal" />
         ) : item.is_error ? (
           <X className="h-3.5 w-3.5 shrink-0 text-destructive" />
         ) : (
-          <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+          <Check className="h-3.5 w-3.5 shrink-0 text-subtle-foreground" />
         )}
-        <span className="font-mono font-semibold text-foreground shrink-0">{item.tool_name}</span>
+        <span className="shrink-0 font-medium text-foreground">{item.tool_name}</span>
         {summary && (
-          <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
             {summary}
           </span>
         )}
         {stats && (
-          <span className="shrink-0 font-mono text-2xs tabular-nums" data-testid="tool-diff-stat">
-            <span className="text-emerald-600 dark:text-emerald-400">+{stats.add}</span>{" "}
+          <span className="ml-auto shrink-0 font-mono text-2xs tabular-nums" data-testid="tool-diff-stat">
+            <span className="text-success">+{stats.add}</span>{" "}
             <span className="text-destructive">-{stats.del}</span>
           </span>
         )}
         <ChevronRight
           className={cn(
-            "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform",
-            open && "rotate-90"
+            "h-3.5 w-3.5 shrink-0 text-subtle-foreground transition-[transform,opacity] duration-150",
+            !summary && !stats && "ml-auto",
+            open ? "rotate-90" : "opacity-0 group-hover/tool:opacity-100 group-focus-visible/tool:opacity-100 max-lg:opacity-100"
           )}
         />
       </button>
       {item.images?.length ? (
-        <div className="border-t border-border px-3 py-2">
+        <div className="px-2.5 pb-2 pl-8">
           <ToolImageStrip images={item.images} />
         </div>
       ) : null}
@@ -134,8 +147,8 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
             <ToolDiffs diffs={diffs} />
           ) : item.input != null ? (
             <div className="space-y-1">
-              <div className="font-mono text-2xs font-medium text-muted-foreground">Input</div>
-              <pre className="max-h-64 overflow-auto rounded-md border border-border bg-background p-2.5 font-mono text-xs text-muted-foreground">
+              <div className="text-2xs font-medium text-subtle-foreground">Input</div>
+              <pre className="max-h-64 overflow-auto rounded-md border border-border bg-[var(--code-bg)] p-2.5 font-mono text-xs text-muted-foreground">
                 {typeof item.input === "string" ? item.input : JSON.stringify(item.input, null, 2)}
               </pre>
             </div>
@@ -143,12 +156,12 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
 
           {hasResult && (
             <div className="space-y-1">
-              <div className="font-mono text-2xs font-medium text-muted-foreground">
+              <div className="text-2xs font-medium text-subtle-foreground">
                 {item.is_error ? "Error" : "Output"}
               </div>
               <pre
                 className={cn(
-                  "max-h-72 overflow-auto rounded-md border border-border bg-background p-2.5 font-mono text-xs whitespace-pre-wrap break-words",
+                  "max-h-72 overflow-auto rounded-md border border-border bg-[var(--code-bg)] p-2.5 font-mono text-xs whitespace-pre-wrap break-words",
                   item.is_error ? "text-destructive" : "text-foreground/90"
                 )}
               >
@@ -173,28 +186,24 @@ const ThoughtCard = React.memo(function ThoughtCard({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="rounded-lg border border-border/70 bg-muted/30">
+    <div>
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+        aria-expanded={open}
+        className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2.5 text-left text-sm text-subtle-foreground transition-colors duration-100 hover:bg-accent hover:text-muted-foreground cursor-pointer sm:min-h-7"
       >
-        {streaming ? (
-          <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
-        ) : (
-          <ChevronRight className={cn("h-3 w-3 transition-transform", open && "rotate-90")} />
-        )}
-        <span className="font-medium">
-          Thought
-          {streaming
-            ? " · streaming"
-            : durationMs
-              ? ` · ${formatDuration(durationMs)}`
-              : ""}
+        <Brain aria-hidden className={cn("h-3.5 w-3.5", streaming && "hespa-live-dot text-signal")} />
+        <span>
+          {streaming ? "Thinking…" : durationMs ? `Thought for ${formatDuration(durationMs)}` : "Thought"}
         </span>
+        <ChevronRight
+          aria-hidden
+          className={cn("h-3 w-3 transition-transform duration-150", open && "rotate-90")}
+        />
       </button>
       {open && (
-        <div className="border-t border-border/60 px-3 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+        <div className="ml-4 mt-1 border-l-2 border-border py-0.5 pl-4 text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
           {text}
         </div>
       )}
@@ -298,26 +307,26 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
   return (
     <div
       className={cn(
-        "rounded-lg border bg-card/70 transition-colors",
-        tone === "error" ? "border-destructive/40" : "border-border"
+        "rounded-lg border bg-card shadow-xs transition-colors",
+        tone === "error" ? "border-destructive/30" : "border-border"
       )}
     >
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="flex w-full flex-col gap-0.5 rounded-lg px-3 py-2 text-left text-xs hover:bg-accent/50 cursor-pointer"
+        className="flex w-full flex-col gap-1 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-accent cursor-pointer transition-colors duration-100"
       >
         <span className="flex w-full items-center gap-2">
           <TaskStatusIcon tone={tone} />
-          <BotIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          <span className="shrink-0 font-mono font-semibold text-foreground">{item.tool_name}</span>
+          <BotIcon className="h-3.5 w-3.5 shrink-0 text-subtle-foreground" aria-hidden />
+          <span className="shrink-0 font-medium text-foreground">{item.tool_name}</span>
           {subagentType && (
             <Badge variant="outline" className="shrink-0">
               {subagentType}
             </Badge>
           )}
-          <span className="min-w-0 flex-1 truncate text-foreground/90">{description}</span>
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">{description}</span>
           {backgrounded && (
             <Badge variant="secondary" className="hidden shrink-0 sm:inline-flex">
               background
@@ -325,7 +334,7 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
           )}
           <span
             className={cn(
-              "shrink-0 font-mono text-2xs tabular-nums",
+              "shrink-0 text-2xs tabular-nums",
               statusTextClass(tone)
             )}
           >
@@ -342,7 +351,7 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
           />
         </span>
         {!open && collapsedLine && (
-          <span className="block truncate pl-[22px] font-mono text-2xs text-muted-foreground">
+          <span className="block truncate pl-[22px] text-xs text-subtle-foreground">
             {collapsedLine}
           </span>
         )}
@@ -389,7 +398,7 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
             )}
             {isRunning && steps.length > 0 && (
               <div className="flex items-center gap-1.5 pl-3 font-mono text-2xs text-muted-foreground">
-                <Loader2 className="h-3 w-3 animate-spin text-sky-400" aria-hidden />
+                <Loader2 className="h-3 w-3 animate-spin text-signal" aria-hidden />
                 {live?.activity || (live?.last_tool_name ? `Using ${live.last_tool_name}` : "Working…")}
               </div>
             )}
@@ -513,33 +522,39 @@ const ToolImageStrip = React.memo(function ToolImageStrip({ images }: { images: 
 const TaskListCard = React.memo(function TaskListCard({ items }: { items: TaskListItem[] }) {
   const done = items.filter((i) => i.status === "completed").length;
   return (
-    <div className="rounded-lg border border-border bg-card/70 px-3 py-2 text-xs">
-      <div className="mb-1.5 flex items-center gap-2">
-        <ListChecks className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+    <div className="rounded-lg border border-border bg-card px-3.5 py-3 text-sm shadow-xs">
+      <div className="mb-2 flex items-center gap-2">
+        <ListChecks className="h-4 w-4 shrink-0 text-subtle-foreground" aria-hidden />
         <span className="font-medium text-foreground">Tasks</span>
-        <span className="ml-auto font-mono text-2xs tabular-nums text-muted-foreground">
-          {done}/{items.length}
+        <span className="ml-auto text-xs tabular-nums text-subtle-foreground">
+          {done} of {items.length}
+        </span>
+        <span aria-hidden className="relative h-1 w-14 overflow-hidden rounded-full bg-border">
+          <span
+            className="absolute inset-y-0 left-0 rounded-full bg-success transition-[width] duration-300"
+            style={{ width: `${items.length ? (done / items.length) * 100 : 0}%` }}
+          />
         </span>
       </div>
-      <ul className="space-y-1">
+      <ul className="space-y-1.5">
         {items.map((item, idx) => {
           const label =
             item.status === "in_progress" && item.active_form ? item.active_form : item.content;
           return (
             <li key={idx} className="flex items-start gap-2">
               {item.status === "completed" ? (
-                <CheckCircle2 className="mt-px h-3.5 w-3.5 shrink-0 text-emerald-500" aria-hidden />
+                <CheckCircle2 className="mt-[3px] h-3.5 w-3.5 shrink-0 text-success" aria-hidden />
               ) : item.status === "in_progress" ? (
-                <Loader2 className="mt-px h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" aria-hidden />
+                <Loader2 className="mt-[3px] h-3.5 w-3.5 shrink-0 animate-spin text-signal" aria-hidden />
               ) : (
-                <Circle className="mt-px h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <Circle className="mt-[3px] h-3.5 w-3.5 shrink-0 text-subtle-foreground" aria-hidden />
               )}
               <span
                 className={cn(
                   "min-w-0 break-words",
-                  item.status === "completed" && "text-muted-foreground line-through",
+                  item.status === "completed" && "text-subtle-foreground line-through decoration-border-strong",
                   item.status === "in_progress" && "font-medium text-foreground",
-                  item.status === "pending" && "text-foreground/90"
+                  item.status === "pending" && "text-muted-foreground"
                 )}
               >
                 {label}
@@ -697,19 +712,23 @@ interface MessageActionsCtx {
 const MessageActionsContext = React.createContext<MessageActionsCtx | null>(null);
 
 const MSG_ACTION =
-  "inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-0.5 font-mono text-2xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer sm:min-h-0";
+  "hespa-press inline-flex h-8 w-8 items-center justify-center rounded-md text-subtle-foreground hover:bg-accent hover:text-foreground cursor-pointer sm:h-7 sm:w-7 [&_svg]:h-3.5 [&_svg]:w-3.5";
 
-/** Copy · send · fork from here · rewind files to here · edit & resend (last user message). */
+/** Copy · send · fork from here · rewind files to here · edit & resend (last user message).
+ * Icon-only (named for assistive tech, titled for mouse users); shown on hover/focus on
+ * desktop and always, but quiet, on touch. */
 function MessageActionBar({
   text,
   seq,
   role,
   align = "start",
+  meta,
 }: {
   text: string;
   seq?: number;
   role: "user" | "assistant";
   align?: "start" | "end";
+  meta?: React.ReactNode;
 }) {
   const [copied, setCopied] = useState(false);
   const { openSendToChannel, forkFromMessage, rewindToMessage } = useHespa();
@@ -727,24 +746,28 @@ function MessageActionBar({
   return (
     <div
       data-testid="message-actions"
-      className={cn(
-        "touch-visible flex flex-wrap items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100",
-        align === "end" && "justify-end"
-      )}
+      className={cn("-mx-1 flex min-h-8 flex-wrap items-center gap-0.5 sm:min-h-7", align === "end" && "flex-row-reverse")}
     >
-      <button type="button" onClick={handleCopy} className={MSG_ACTION}>
-        {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
-        {copied ? "copied" : "copy"}
+      {meta}
+      <span className="touch-visible flex items-center gap-0.5 opacity-100 transition-opacity duration-150 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+      <button
+        type="button"
+        onClick={handleCopy}
+        title={copied ? "Copied" : "Copy"}
+        aria-label={copied ? "Copied" : "Copy message"}
+        className={MSG_ACTION}
+      >
+        {copied ? <Check className="text-success" /> : <Copy />}
       </button>
       {role === "assistant" && (
         <button
           type="button"
           onClick={() => openSendToChannel(text)}
           title="Send to a chat channel"
+          aria-label="Send to a chat channel"
           className={MSG_ACTION}
         >
-          <Send className="h-3 w-3" />
-          send
+          <Send />
         </button>
       )}
       {branch && (
@@ -756,8 +779,7 @@ function MessageActionBar({
             aria-label="Fork from here"
             className={MSG_ACTION}
           >
-            <GitBranch className="h-3 w-3" />
-            fork
+            <GitBranch />
           </button>
           <button
             type="button"
@@ -766,8 +788,7 @@ function MessageActionBar({
             aria-label="Rewind files to here"
             className={MSG_ACTION}
           >
-            <RotateCcw className="h-3 w-3" />
-            rewind
+            <RotateCcw />
           </button>
         </>
       )}
@@ -779,10 +800,10 @@ function MessageActionBar({
           aria-label="Edit & resend"
           className={MSG_ACTION}
         >
-          <Pencil className="h-3 w-3" />
-          edit
+          <Pencil />
         </button>
       )}
+      </span>
     </div>
   );
 }
@@ -799,7 +820,7 @@ const AssistantMessage = React.memo(function AssistantMessage({
   const renderedHtml = useMemo(() => renderMarkdown(text), [text]);
 
   return (
-    <div className="group flex flex-col gap-1">
+    <div className="group flex flex-col gap-1.5">
       <div
         className={cn("hespa-md", streaming && "hespa-streaming")}
         dangerouslySetInnerHTML={{ __html: renderedHtml }}
@@ -847,7 +868,7 @@ const BtwPanel = React.memo(function BtwPanel({
 
   return (
     <div className="w-full px-3 pb-2 sm:px-6">
-      <div className="mx-auto max-w-[780px] rounded-xl border border-border bg-card p-3 shadow-md space-y-2">
+      <div className="mx-auto max-w-[760px] space-y-2 rounded-xl border border-border bg-popover p-3.5 shadow-md">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <Badge variant="info">/btw</Badge>
@@ -919,9 +940,9 @@ function UserAttachmentRow({ attachments, seq }: { attachments: Attachment[]; se
         return (
           <span
             key={idx}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/80 px-2 py-0.5 font-mono text-2xs text-muted-foreground"
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-xs text-muted-foreground"
           >
-            <Badge variant="info" className="px-1 py-0 text-2xs">
+            <Badge variant="secondary" className="h-4 px-1 text-[10px]">
               {badge}
             </Badge>
             <span className="max-w-[180px] truncate text-foreground">{name}</span>
@@ -944,9 +965,9 @@ function EngineReadinessCard({ engines }: { engines: EngineAvailability[] }) {
         ? "sm:grid-cols-3"
         : "sm:grid-cols-2";
   return (
-    <div className="w-full rounded-xl border border-border bg-card p-4 text-left space-y-2.5">
+    <div className="w-full space-y-3 rounded-xl border border-border bg-card p-4 text-left shadow-xs">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-foreground">Engine Readiness</span>
+        <span className="text-sm font-medium text-foreground">Engine readiness</span>
         <Badge variant={readyCount > 0 ? "success" : "warning"}>
           {readyCount}/{visibleEngines.length} ready
         </Badge>
@@ -957,21 +978,21 @@ function EngineReadinessCard({ engines }: { engines: EngineAvailability[] }) {
           return (
             <div
               key={eng.engine}
-              className="flex flex-col gap-1 rounded-lg border border-border bg-background/70 p-2.5"
+              className="flex flex-col gap-1 rounded-lg border border-border bg-background p-2.5"
             >
               <div className="flex items-center justify-between gap-1.5">
                 <span className="text-xs font-medium text-foreground">
                   {engineDisplayName(eng.engine)}
                 </span>
                 {ready ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
                 ) : eng.available ? (
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-warning" />
                 ) : (
                   <XCircle className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
                 )}
               </div>
-              <div className="font-mono text-2xs text-muted-foreground truncate">
+              <div className="truncate text-2xs text-muted-foreground">
                 {ready
                   ? [
                       eng.version || "ready",
@@ -1017,25 +1038,68 @@ function isRenderedItem(item: TimelineItem): boolean {
   return item.kind !== "turn_meta" || turnMetaParts(item.usage).length > 0;
 }
 
+/** Quiet send time under a message. */
+function MessageTime({ ts }: { ts: string }) {
+  return (
+    <time dateTime={ts} className="px-1 text-2xs text-subtle-foreground tabular-nums">
+      {formatTime(ts)}
+    </time>
+  );
+}
+
+/** Centered label between two hairlines (goal / loop / compaction markers). */
+function Divider({ icon: Icon, children }: { icon?: typeof Target; children: React.ReactNode }) {
+  return (
+    <div role="separator" className="flex items-center gap-3 py-1 text-2xs text-subtle-foreground">
+      <div className="h-px flex-1 bg-border" />
+      <span className="flex min-w-0 items-center gap-1.5 text-center">
+        {Icon && <Icon aria-hidden className="h-3 w-3 shrink-0" />}
+        <span className="min-w-0">{children}</span>
+      </span>
+      <div className="h-px flex-1 bg-border" />
+    </div>
+  );
+}
+
+/** Kinds that read as part of the agent's working trace (stacked tightly). */
+const TRACE_KINDS = new Set<TimelineItem["kind"]>(["tool", "thinking", "task", "tool_images"]);
+
+/** Top spacing of a timeline row from the kind of the row above it: turns breathe, a
+ * run of tool calls stacks into one trace, usage lines hug the reply they belong to. */
+function rowGap(prev: TimelineItem | undefined, item: TimelineItem): string {
+  if (!prev) return "";
+  if (item.kind === "user") return "pt-8";
+  if (prev.kind === "user") return "pt-5";
+  if (item.kind === "turn_meta") return "pt-1";
+  if (TRACE_KINDS.has(item.kind) && TRACE_KINDS.has(prev.kind)) return "pt-0.5";
+  if (TRACE_KINDS.has(item.kind) || TRACE_KINDS.has(prev.kind)) return "pt-3";
+  return "pt-4";
+}
+
 /** One timeline row; memoized because items are replaced, never mutated. */
 const TimelineRow = React.memo(function TimelineRow({ item }: { item: TimelineItem }) {
   if (item.kind === "user") {
     return (
-      <div key={item.id} className="group flex max-w-[85%] flex-col items-end gap-1 self-end">
-        <div className="max-w-full rounded-2xl rounded-br-sm border border-border bg-secondary px-3.5 py-2.5 text-sm text-foreground">
+      <div key={item.id} className="group flex max-w-[min(85%,620px)] flex-col items-end gap-1 self-end">
+        <div className="max-w-full rounded-2xl rounded-br-md bg-secondary px-3.5 py-2 text-base text-secondary-foreground">
           <UserAttachmentRow attachments={item.attachments} seq={item.seq} />
           {item.text && (
             <div className="whitespace-pre-wrap break-words leading-relaxed">
               {item.text}
             </div>
           )}
-          {item.ts && (
-            <div className="mt-1 text-right font-mono text-2xs text-muted-foreground tabular-nums">
-              {formatTime(item.ts)}
-            </div>
-          )}
         </div>
-        {item.text && <MessageActionBar text={item.text} seq={item.seq} role="user" align="end" />}
+        {item.text ? (
+          <MessageActionBar
+            text={item.text}
+            seq={item.seq}
+            role="user"
+            align="end"
+            meta={item.ts ? <MessageTime ts={item.ts} /> : undefined}
+          />
+        ) : item.ts ? (
+          <MessageTime ts={item.ts} />
+        ) : null}
       </div>
     );
   }
@@ -1075,59 +1139,48 @@ const TimelineRow = React.memo(function TimelineRow({ item }: { item: TimelineIt
       <div
         key={item.id}
         className={cn(
-          "rounded-lg border px-3 py-2 text-xs",
-          item.err
-            ? "border-destructive/40 bg-destructive/10 text-destructive"
-            : "border-border bg-muted/50 text-muted-foreground"
+          "flex items-start gap-2 rounded-lg px-3 py-2 text-sm",
+          item.err ? "bg-danger-soft text-destructive" : "bg-muted text-muted-foreground"
         )}
       >
-        {item.text}
+        {item.err ? (
+          <AlertCircle aria-hidden className="mt-[3px] h-3.5 w-3.5 shrink-0" />
+        ) : (
+          <Info aria-hidden className="mt-[3px] h-3.5 w-3.5 shrink-0 text-subtle-foreground" />
+        )}
+        <span className="min-w-0 break-words">{item.text}</span>
       </div>
     );
   }
   if (item.kind === "goal_divider") {
     return (
-      <div key={item.id} className="flex items-center gap-3 py-1">
-        <div className="h-px flex-1 bg-border" />
-        <Badge variant="outline">
-          goal · {item.status} · {item.turns_used}/{item.max_turns}
-          {item.detail ? ` · ${item.detail}` : ""}
-        </Badge>
-        <div className="h-px flex-1 bg-border" />
-      </div>
+      <Divider key={item.id} icon={Target}>
+        Goal {item.status} · turn {item.turns_used} of {item.max_turns}
+        {item.detail ? ` · ${item.detail}` : ""}
+      </Divider>
     );
   }
   if (item.kind === "loop_divider") {
     return (
-      <div key={item.id} className="flex items-center gap-3 py-1">
-        <div className="h-px flex-1 bg-border" />
-        <Badge variant="outline">
-          loop · tick {item.tick}/{item.max_ticks > 0 ? item.max_ticks : "∞"}
-          {item.detail ? ` · ${item.detail}` : ""}
-        </Badge>
-        <div className="h-px flex-1 bg-border" />
-      </div>
+      <Divider key={item.id} icon={Repeat}>
+        Loop tick {item.tick}
+        {item.max_ticks > 0 ? ` of ${item.max_ticks}` : ""}
+        {item.detail ? ` · ${item.detail}` : ""}
+      </Divider>
     );
   }
   if (item.kind === "compact_divider") {
     return (
-      <div key={item.id} className="flex items-center gap-3 py-1">
-        <div className="h-px flex-1 bg-border" />
-        <span className="font-mono text-2xs text-muted-foreground">
-          {contextCompactedLabel(item.trigger, item.pre_tokens, item.post_tokens)}
-        </span>
-        <div className="h-px flex-1 bg-border" />
-      </div>
+      <Divider key={item.id}>
+        {contextCompactedLabel(item.trigger, item.pre_tokens, item.post_tokens)}
+      </Divider>
     );
   }
   if (item.kind === "turn_meta") {
     const parts = turnMetaParts(item.usage);
     if (!parts.length) return null;
     return (
-      <div
-        key={item.id}
-        className="font-mono text-2xs text-muted-foreground tabular-nums"
-      >
+      <div key={item.id} className="text-2xs text-subtle-foreground tabular-nums">
         {parts.join(" · ")}
       </div>
     );
@@ -1462,44 +1515,49 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
             pointerDownRef.current = true;
           }}
           onClick={handleMarkdownCopyClick}
-          className="relative min-h-0 flex-1 overflow-y-auto px-3 py-6 sm:px-6"
+          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-8 pt-6 sm:px-8"
         >
-          <div ref={contentRef} className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
+          <div
+            ref={contentRef}
+            className={cn(
+              "mx-auto flex w-full max-w-[760px] flex-col",
+              (activeRoom || (!activeBot && !activeRemote) || isEmptySession) && "gap-4"
+            )}
+          >
             {/* Room Mode */}
             {activeRoom ? (
               currentRoomMsgs.length === 0 ? (
-                <div className="mx-auto mt-16 flex max-w-md flex-col items-center gap-2 text-center">
-                  <h2 className="text-base font-semibold tracking-tight text-foreground">
+                <div className="mx-auto mt-20 flex max-w-md flex-col items-center gap-2 text-center">
+                  <span aria-hidden className="mb-2 grid h-11 w-11 place-items-center rounded-xl border border-border bg-card text-muted-foreground shadow-xs">
+                    <Hash className="h-5 w-5" />
+                  </span>
+                  <h2 className="text-lg font-semibold text-foreground">
                     # {activeRoom.name}
                   </h2>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-sm text-muted-foreground text-pretty">
                     Mention any participating bot with <code className="font-mono">@name</code> to start a multi-bot War-Room turn.
                   </p>
                 </div>
               ) : (
                 currentRoomMsgs.map((m) =>
                   m.sender === "user" ? (
-                    <div
-                      key={m.id}
-                      className="self-end max-w-[85%] rounded-2xl rounded-br-sm border border-border bg-secondary px-3.5 py-2.5 text-sm text-foreground"
-                    >
-                      <div className="whitespace-pre-wrap break-words">{m.text}</div>
-                      <div className="mt-1 text-right font-mono text-2xs text-muted-foreground tabular-nums">
-                        {formatTime(m.ts)}
+                    <div key={m.id} className="flex max-w-[min(85%,620px)] flex-col items-end gap-1 self-end">
+                      <div className="max-w-full rounded-2xl rounded-br-md bg-secondary px-3.5 py-2 text-base text-secondary-foreground">
+                        <div className="whitespace-pre-wrap break-words leading-relaxed">{m.text}</div>
                       </div>
+                      <MessageTime ts={m.ts} />
                     </div>
                   ) : (
-                    <div
-                      key={m.id}
-                      className="rounded-xl border border-border bg-card p-3.5 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs font-semibold text-foreground">
-                          @{m.sender}
+                    <div key={m.id} className="space-y-1.5">
+                      <div className="flex items-center gap-2">
+                        <span
+                          aria-hidden
+                          className="grid h-5 w-5 place-items-center rounded-[5px] border border-border bg-card text-[10px] font-semibold text-muted-foreground"
+                        >
+                          {m.sender.slice(0, 1).toUpperCase()}
                         </span>
-                        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                          {formatTime(m.ts)}
-                        </span>
+                        <span className="text-sm font-medium text-foreground">@{m.sender}</span>
+                        <MessageTime ts={m.ts} />
                       </div>
                       <AssistantMessage text={m.text} />
                     </div>
@@ -1508,40 +1566,48 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
               )
             ) : !activeBot && !activeRemote ? (
               /* No bots / guided onboarding with engine readiness */
-              <div className="mx-auto mt-12 flex w-full max-w-xl flex-col items-center gap-4 text-center">
-                <div className="grid h-12 w-12 place-items-center rounded-xl border border-border bg-card text-foreground">
-                  <HespaMark className="h-8 w-8" />
+              <div className="mx-auto mt-16 flex w-full max-w-xl flex-col items-center gap-5 text-center">
+                <div className="grid h-14 w-14 place-items-center rounded-2xl border border-border bg-card text-foreground shadow-sm">
+                  <HespaMark className="h-9 w-9" />
                 </div>
-                <div className="space-y-1.5">
-                  <h2 className="text-base font-semibold tracking-tight text-foreground">
+                <div className="space-y-2">
+                  <h2 className="text-xl font-semibold text-foreground">
                     {bots.length ? "Select a thread" : "Welcome to Hespa"}
                   </h2>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="mx-auto max-w-md text-sm text-pretty text-muted-foreground">
                     Run official Claude Code, Codex, and Antigravity CLIs untouched with multi-agent Kanban, cognitive memory, and Tailscale streaming.
                   </p>
                 </div>
                 {!bots.length && <EngineReadinessCard engines={engines} />}
                 <div className="flex flex-wrap justify-center gap-2 pt-1">
                   {!bots.length && (
-                    <Button variant="default" size="sm" onClick={() => setCreateBotOpen(true)}>
-                      + New Bot
+                    <Button variant="default" onClick={() => setCreateBotOpen(true)}>
+                      <Plus className="h-3.5 w-3.5" />
+                      New Bot
                     </Button>
                   )}
-                  <Button variant="outline" size="sm" onClick={() => setPaletteOpen(true)}>
-                    Command Palette (⌘K)
+                  <Button variant="outline" onClick={() => setPaletteOpen(true)}>
+                    <Search className="h-3.5 w-3.5" />
+                    Command palette
                   </Button>
                 </div>
               </div>
             ) : isEmptySession && activeBot && activeSession ? (
               /* Empty local session quick actions */
-              <div className="mx-auto mt-16 flex max-w-lg flex-col items-center gap-3 text-center">
-                <h2 className="text-base font-semibold tracking-tight text-foreground">
+              <div className="mx-auto mt-[12vh] flex max-w-lg flex-col items-center gap-3 text-center">
+                <span
+                  aria-hidden
+                  className="mb-1 grid h-11 w-11 place-items-center rounded-xl border border-border bg-card text-base font-semibold text-muted-foreground shadow-xs"
+                >
+                  {activeBot.name.trim().slice(0, 1).toUpperCase()}
+                </span>
+                <h2 className="text-lg font-semibold text-foreground">
                   {activeBot.name} / {activeSession.title || "Main"}
                 </h2>
-                <p className="font-mono text-xs text-muted-foreground break-all">
+                <p className="max-w-full font-mono text-xs break-all text-subtle-foreground">
                   {activeSession.worktree_path || activeBot.workspace_path}
                 </p>
-                <div className="flex flex-wrap justify-center gap-2 pt-2">
+                <div className="flex max-w-md flex-wrap justify-center gap-2 pt-3">
                   <Button variant="outline" size="sm" onClick={() => setActiveView("kanban")}>
                     <Kanban className="h-3.5 w-3.5" />
                     Kanban
@@ -1576,7 +1642,7 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
                   </Button>
                   <Button variant="outline" size="sm" onClick={() => setPaletteOpen(true)}>
                     <Sparkles className="h-3.5 w-3.5" />
-                    ⌘K Palette
+                    All commands
                   </Button>
                 </div>
               </div>
@@ -1622,7 +1688,7 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
                           data-index={row.index}
                           data-tl-id={item.id}
                           ref={virtualizer.measureElement}
-                          className="absolute left-0 top-0 flex w-full flex-col pb-4"
+                          className={cn("absolute left-0 top-0 flex w-full flex-col", rowGap(renderable[row.index - 1], item))}
                           style={{
                             transform: `translateY(${row.start - virtualizer.options.scrollMargin}px)`,
                           }}
@@ -1633,9 +1699,13 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
                     })}
                   </div>
                 ) : (
-                  renderable.map((item) => (
-                    // `contents` keeps the flex layout; the wrapper only carries the jump anchor.
-                    <div key={item.id} data-tl-id={item.id} className="contents">
+                  renderable.map((item, idx) => (
+                    // The wrapper carries the jump anchor and the row's spacing.
+                    <div
+                      key={item.id}
+                      data-tl-id={item.id}
+                      className={cn("flex flex-col", rowGap(renderable[idx - 1], item))}
+                    >
                       <TimelineRow item={item} />
                     </div>
                   ))
@@ -1659,7 +1729,11 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
                     </Button>
                   </div>
                 )}
-                {!detached && <LiveStreamTail onGrow={followBottom} />}
+                {!detached && (
+                  <div className="flex flex-col gap-3 empty:hidden [&:not(:empty)]:pt-4">
+                    <LiveStreamTail onGrow={followBottom} />
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -1671,7 +1745,7 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
             type="button"
             data-testid="timeline-latest"
             onClick={jumpToLatest}
-            className="absolute bottom-3 left-1/2 z-20 inline-flex min-h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-popover px-3.5 py-1 text-xs font-medium text-foreground shadow-lg hover:bg-accent cursor-pointer sm:min-h-0"
+            className="hespa-toast absolute bottom-3 left-1/2 z-20 inline-flex h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-popover pl-3 pr-3.5 text-xs font-medium text-foreground shadow-md hover:bg-accent cursor-pointer sm:h-8"
           >
             <ArrowDown className="h-3.5 w-3.5" />
             Latest

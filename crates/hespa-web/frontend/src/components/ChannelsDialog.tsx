@@ -43,7 +43,7 @@ function Num({ value, attention = false }: { value: number; attention?: boolean 
     <span
       className={cn(
         "font-mono tabular-nums",
-        value === 0 ? "text-muted-foreground" : attention ? "text-amber-700 dark:text-amber-400" : "text-foreground"
+        value === 0 ? "text-muted-foreground" : attention ? "text-warning" : "text-foreground"
       )}
     >
       {value}

@@ -536,7 +536,7 @@ export function EvolutionModal() {
                 <span
                   className={cn(
                     "h-1.5 w-1.5 rounded-full",
-                    autoConfirmEvolution ? "bg-emerald-500" : "bg-muted-foreground/50"
+                    autoConfirmEvolution ? "bg-success" : "bg-muted-foreground/50"
                   )}
                 />
                 Auto-confirm: {autoConfirmEvolution ? "ON" : "OFF"}
