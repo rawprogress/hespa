@@ -39,6 +39,19 @@ pub fn spawn_kanban_dispatcher(weak_mgr: Weak<SessionManager>) {
     });
 }
 
+/// Why a card whose agent stopped without moving it is blocked.
+pub(crate) const KANBAN_IDLE_TURN_REASON: &str = "the agent ended its turn without completing, handing off or blocking the task; reply to continue or move the card";
+
+/// Why a card in review shows up in Needs You after its reviewer finished.
+pub(crate) const KANBAN_NO_VERDICT_REASON: &str =
+    "The reviewer finished without recording a verdict; approve or request changes yourself.";
+
+/// Why an untrusted card approved by its reviewer waits for the operator.
+pub(crate) const KANBAN_UNTRUSTED_APPROVED_REASON: &str = "The reviewer approved this task; it came from untrusted input, so it ships only after you approve it.";
+
+/// Title prefix of a reviewer's thread (`review: <task title>`).
+pub(crate) const REVIEW_THREAD_PREFIX: &str = "review: ";
+
 /// Promotes `Todo -> Ready` tasks whose `parent_ids` are all `Done`, then claims
 /// and launches all ready tasks that have an idle assigned bot.
 /// Returns all tasks whose state changed (promoted or dispatched).
@@ -140,6 +153,32 @@ pub async fn dispatch_ready_tasks(
     Ok(changed)
 }
 
+/// The session and worktree of an earlier attempt of a worktree task, when they still
+/// exist and belong to the same bot: a retry or re-dispatch continues there instead of
+/// starting over in a fresh worktree (which lost the earlier work and leaked worktrees).
+async fn reusable_task_session(
+    mgr: &Arc<SessionManager>,
+    task: &KanbanTask,
+    bot_id: Uuid,
+) -> Option<hespa_proto::Session> {
+    if !matches!(task.workspace_mode, KanbanWorkspaceMode::Worktree) {
+        return None;
+    }
+    let session_id = task.session_id?;
+    let worktree = task.worktree_path.as_deref().filter(|p| !p.is_empty())?;
+    let session = mgr.store.get_session(session_id).ok()?;
+    if session.bot_id != bot_id || session.worktree_path.as_deref() != Some(worktree) {
+        return None;
+    }
+    if !crate::worktree::is_git_repo(Path::new(worktree)).await {
+        return None;
+    }
+    if session.archived {
+        return mgr.archive_session(session_id, false).ok();
+    }
+    Some(session)
+}
+
 async fn launch_kanban_task(
     mgr: &Arc<SessionManager>,
     task: &KanbanTask,
@@ -152,58 +191,64 @@ async fn launch_kanban_task(
     // Resolve session + workspace according to KanbanWorkspaceMode.
     let mut created_worktree: Option<(PathBuf, PathBuf)> = None;
     let mut stack = crate::dag::StackStart::default();
-    let session = match &task.workspace_mode {
-        KanbanWorkspaceMode::BotCwd => mgr.create_thread(bot_id, &thread_title)?,
-        KanbanWorkspaceMode::Worktree => {
-            let repo_dir = PathBuf::from(&bot.workspace_path);
-            let thread_id = Uuid::new_v4();
-            let exec = mgr.shell_exec_for_bot(bot_id).await?;
-            let wt_env = mgr.worktree_env(&crate::worktree::thread_worktree_path(
-                &repo_dir,
-                thread_id,
-                &task.title,
-            ));
-            // DAG children start on their unmerged parents' branches (stacked).
-            stack = mgr.task_stack_start(task, &repo_dir).await;
-            let wt_path = crate::worktree::create_thread_worktree_at(
-                &repo_dir,
-                thread_id,
-                &task.title,
-                &exec,
-                is_untrusted,
-                &wt_env,
-                stack.start_ref.as_deref(),
-            )
-            .await
-            .map_err(ManagerError::Worktree)?;
-            created_worktree = Some((repo_dir, wt_path.clone()));
-            let wt_str = wt_path.to_string_lossy().into_owned();
-            match mgr.create_thread_with_id_and_worktree(
-                thread_id,
-                bot_id,
-                &thread_title,
-                Some(&wt_str),
-            ) {
-                Ok(s) => s,
-                Err(err) => {
-                    if let Some((repo, wt)) = created_worktree.take() {
-                        let _ = crate::worktree::discard_worktree(&repo, &wt).await;
-                    }
-                    return Err(err);
-                }
-            }
-        }
-        KanbanWorkspaceMode::Dir { path } => {
-            let trimmed = path.trim();
-            if trimmed.is_empty() {
-                mgr.create_thread(bot_id, &thread_title)?
-            } else {
-                mgr.create_thread_with_id_and_worktree(
-                    Uuid::new_v4(),
+    let reused = reusable_task_session(mgr, task, bot_id).await;
+    let continues_attempt = reused.is_some();
+    let session = if let Some(existing) = reused {
+        existing
+    } else {
+        match &task.workspace_mode {
+            KanbanWorkspaceMode::BotCwd => mgr.create_thread(bot_id, &thread_title)?,
+            KanbanWorkspaceMode::Worktree => {
+                let repo_dir = PathBuf::from(&bot.workspace_path);
+                let thread_id = Uuid::new_v4();
+                let exec = mgr.shell_exec_for_bot(bot_id).await?;
+                let wt_env = mgr.worktree_env(&crate::worktree::thread_worktree_path(
+                    &repo_dir,
+                    thread_id,
+                    &task.title,
+                ));
+                // DAG children start on their unmerged parents' branches (stacked).
+                stack = mgr.task_stack_start(task, &repo_dir).await;
+                let wt_path = crate::worktree::create_thread_worktree_at(
+                    &repo_dir,
+                    thread_id,
+                    &task.title,
+                    &exec,
+                    is_untrusted,
+                    &wt_env,
+                    stack.start_ref.as_deref(),
+                )
+                .await
+                .map_err(ManagerError::Worktree)?;
+                created_worktree = Some((repo_dir, wt_path.clone()));
+                let wt_str = wt_path.to_string_lossy().into_owned();
+                match mgr.create_thread_with_id_and_worktree(
+                    thread_id,
                     bot_id,
                     &thread_title,
-                    Some(trimmed),
-                )?
+                    Some(&wt_str),
+                ) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        if let Some((repo, wt)) = created_worktree.take() {
+                            let _ = crate::worktree::discard_worktree(&repo, &wt).await;
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+            KanbanWorkspaceMode::Dir { path } => {
+                let trimmed = path.trim();
+                if trimmed.is_empty() {
+                    mgr.create_thread(bot_id, &thread_title)?
+                } else {
+                    mgr.create_thread_with_id_and_worktree(
+                        Uuid::new_v4(),
+                        bot_id,
+                        &thread_title,
+                        Some(trimmed),
+                    )?
+                }
             }
         }
     };
@@ -237,6 +282,12 @@ async fn launch_kanban_task(
     let running_task = mgr.store.get_kanban_task(task.id).unwrap_or(running_task);
     let comments = mgr.list_kanban_comments(task.id).unwrap_or_default();
     let mut prompt = build_kanban_prompt(&running_task, &comments);
+    if continues_attempt {
+        prompt.push_str(
+            "\nThis is a new attempt in the same worktree: your earlier changes are still there. \
+             Check `git status` / `git diff` first and continue from that state instead of starting over.\n",
+        );
+    }
     if let Some(note) = stack_note {
         prompt.push_str(&note);
     }
@@ -362,7 +413,7 @@ pub async fn dispatch_cross_engine_review(
         "(no diff available)".to_owned()
     };
 
-    let review_title = format!("review: {}", task.title);
+    let review_title = format!("{REVIEW_THREAD_PREFIX}{}", task.title);
     let session = match task.worktree_path.as_deref() {
         Some(wt) if !wt.is_empty() => mgr.create_thread_with_id_and_worktree(
             Uuid::new_v4(),

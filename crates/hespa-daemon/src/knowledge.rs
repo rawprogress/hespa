@@ -116,7 +116,15 @@ pub fn list_docs(data_dir: &Path) -> io::Result<Vec<KnowledgeDoc>> {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        let content = fs::read_to_string(&path)?;
+        // A hand-placed file that is unreadable or not UTF-8 must not break the list (and
+        // search) of every other document.
+        let content = match fs::read(&path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "skipping unreadable knowledge document");
+                continue;
+            }
+        };
         let updated_at = entry
             .metadata()
             .ok()
@@ -403,10 +411,19 @@ pub fn read_doc(data_dir: &Path, vault: Option<&Path>, name: &str) -> Result<Kno
         let root = vault.ok_or("no knowledge vault is configured (`[knowledge] vault_path`)")?;
         return read_vault_doc(root, rel);
     }
-    let slug = sanitize_doc_name(name)?;
-    let path = knowledge_dir(data_dir).join(format!("{slug}.md"));
-    let content =
-        fs::read_to_string(&path).map_err(|_| format!("knowledge document `{slug}` not found"))?;
+    // Hand-placed files are listed under their own stem (`Team Notes`), which the slug
+    // (`team-notes`) does not match: read the exact file first.
+    let (slug, path) = match exact_doc_path(data_dir, name) {
+        Some(path) => (name.to_owned(), path),
+        None => {
+            let slug = sanitize_doc_name(name)?;
+            let path = knowledge_dir(data_dir).join(format!("{slug}.md"));
+            (slug, path)
+        }
+    };
+    let content = fs::read(&path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .map_err(|_| format!("knowledge document `{slug}` not found"))?;
     let updated_at = fs::metadata(&path)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -419,6 +436,28 @@ pub fn read_doc(data_dir: &Path, vault: Option<&Path>, name: &str) -> Result<Kno
         source: KnowledgeSource::Shared,
         truncated: false,
     })
+}
+
+/// `shared/KNOWLEDGE/<name>.md` when `name` is a plain file stem (no path separators, no
+/// leading dot) of an existing document.
+fn exact_doc_path(data_dir: &Path, name: &str) -> Option<PathBuf> {
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.contains(['/', '\\', '\0'])
+        || name.contains("..")
+    {
+        return None;
+    }
+    // Compare against the directory entries, so the match is exact on case-insensitive
+    // file systems too.
+    let dir = knowledge_dir(data_dir);
+    let wanted = format!("{name}.md");
+    fs::read_dir(&dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .find(|entry| entry.file_name().to_str() == Some(wanted.as_str()))
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
 }
 
 fn read_vault_doc(root: &Path, rel: &str) -> Result<KnowledgeDoc, String> {
@@ -509,6 +548,36 @@ mod tests {
         assert!(sanitize_doc_name("a😀").is_err());
         assert_eq!(sanitize_doc_name("Notes.MD").unwrap(), "notes");
         assert_eq!(sanitize_doc_name("é.md").map_err(|_| ()), Err(()));
+    }
+
+    /// Found by the feature audit: one non-UTF-8 file broke `list` and `search` of every
+    /// document, and hand-placed files were listed under a name `read_doc` could not open.
+    #[test]
+    fn hand_placed_docs_are_readable_and_bad_files_do_not_break_the_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        save_doc(tmp.path(), "runbook", "restart the cache\n").unwrap();
+        let dir = knowledge_dir(tmp.path());
+        std::fs::write(dir.join("Team Notes.md"), "gamma ray\n").unwrap();
+        std::fs::write(dir.join("binary.md"), [0xff_u8, 0xfe, b'x']).unwrap();
+
+        let names: Vec<String> = list_docs(tmp.path())
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(names, ["Team Notes", "binary", "runbook"]);
+        assert_eq!(search_docs(tmp.path(), "gamma").unwrap().len(), 1);
+
+        let doc = read_doc(tmp.path(), None, "Team Notes").unwrap();
+        assert_eq!(doc.name, "Team Notes");
+        assert_eq!(doc.content, "gamma ray\n");
+        // Slugged names still resolve, and path tricks never escape the directory.
+        assert_eq!(
+            read_doc(tmp.path(), None, "Runbook").unwrap().name,
+            "runbook"
+        );
+        assert!(read_doc(tmp.path(), None, "../Team Notes").is_err());
+        assert!(read_doc(tmp.path(), None, ".hidden").is_err());
     }
 
     #[test]

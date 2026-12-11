@@ -614,6 +614,13 @@ impl SessionManager {
         // 6. Ship pipeline: a CI/review fix turn on a shipped task goes back to CI.
         self.on_kanban_turn_finished(session_id, turn_failed).await;
         self.on_plan_turn_finished(session_id, turn_failed).await;
+
+        // 7. Cards nobody would move any more: a coder that stopped without updating its
+        // task, a reviewer that stopped without a verdict.
+        if !turn_failed && !autopilot.handled() {
+            self.on_kanban_turn_ended_idle(session_id);
+            self.on_review_turn_ended(session_id, bot_id);
+        }
     }
 
     // -----------------------------------------------------------------------
