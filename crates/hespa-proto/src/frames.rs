@@ -312,6 +312,19 @@ pub enum ClientFrame {
         session_id: Uuid,
         checkpoint_id: Uuid,
     },
+    /// Asks what restoring a checkpoint would change (answered with `rewind_preview`).
+    PreviewRewind {
+        session_id: Uuid,
+        checkpoint_id: Uuid,
+    },
+    /// Undoes a restore: brings back the pre-rewind snapshot `backup_ref` (the `undo_ref`
+    /// of a `rewind_result`), or the workspace's newest one when omitted. Answered with
+    /// `rewind_undone`.
+    UndoRewind {
+        session_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backup_ref: Option<String>,
+    },
     // Live Audit Trail
     ListAudit {
         bot_id: Option<Uuid>,
@@ -1262,6 +1275,22 @@ pub enum ServerFrame {
     RewindResult {
         session_id: Uuid,
         checkpoint_id: Uuid,
+        message: String,
+        /// Ref of the pre-rewind snapshot; send it as `undo_rewind.backup_ref` to undo.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        undo_ref: Option<String>,
+    },
+    /// What restoring `checkpoint_id` changes in `workspace`: per file, the diff from the
+    /// current contents to the checkpoint's. Untracked files are left alone by a restore.
+    RewindPreview {
+        session_id: Uuid,
+        checkpoint_id: Uuid,
+        workspace: String,
+        files: Vec<WorktreeDiffFile>,
+    },
+    RewindUndone {
+        session_id: Uuid,
         message: String,
     },
     /// The unsent diff review of a session (reply to `get_review_draft`, and broadcast

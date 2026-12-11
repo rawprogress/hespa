@@ -41,6 +41,7 @@ import {
   Sun,
   Target,
   Trash2,
+  Undo2,
   Webhook,
   Database,
 } from "lucide-react";
@@ -68,6 +69,7 @@ export function CommandPalette() {
     setCreateRoomOpen,
     setAddHostOpen,
     openRewindModal,
+    undoRewind,
     theme,
     setTheme,
     toggleTheme,
@@ -444,6 +446,13 @@ export function CommandPalette() {
               >
                 <History className="h-4 w-4 text-muted-foreground" />
                 Checkpoints & Rewind
+              </Command.Item>
+              <Command.Item
+                onSelect={() => run(undoRewind)}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <Undo2 className="h-4 w-4 text-muted-foreground" />
+                Undo Last Restore
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setCreateRoomOpen(true))}

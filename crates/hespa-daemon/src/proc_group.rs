@@ -432,7 +432,8 @@ async fn drain(readers: &mut [Option<JoinHandle<()>>; 2]) {
 }
 
 fn lock_buf(buf: &Mutex<CappedBuf>) -> MutexGuard<'_, CappedBuf> {
-    buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    buf.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn take_buf(buf: &Mutex<CappedBuf>) -> Vec<u8> {

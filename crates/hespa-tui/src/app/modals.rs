@@ -688,6 +688,16 @@ pub enum Modal {
     Checkpoints {
         selected: usize,
     },
+    /// Confirmation of a checkpoint restore, showing the files it changes
+    /// ([`super::AppState::rewind_preview`]).
+    RewindConfirm {
+        session_id: Uuid,
+        checkpoint_id: Uuid,
+        label: String,
+        /// Row selected in `Checkpoints` (restored on Esc).
+        back_selected: usize,
+        scroll: u16,
+    },
     DiffView {
         session_id: Uuid,
         task_id: Option<Uuid>,

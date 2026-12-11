@@ -266,11 +266,8 @@ impl RepoManifest {
                 .command(worktree_dir, trimmed, &setup_env)
                 .map_err(|err| format!(".hespa.toml worktree_setup `{trimmed}` not run: {err}"))?;
 
-            match crate::proc_group::run(
-                cmd,
-                crate::proc_group::RunOptions::new(SETUP_CMD_TIMEOUT),
-            )
-            .await
+            match crate::proc_group::run(cmd, crate::proc_group::RunOptions::new(SETUP_CMD_TIMEOUT))
+                .await
             {
                 Ok(out) if out.status.success() => {
                     info!(cmd = trimmed, worktree = %worktree_dir.display(), ".hespa.toml worktree_setup step passed");

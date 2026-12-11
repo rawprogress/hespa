@@ -233,7 +233,7 @@ pub(super) enum Commands {
         list: bool,
 
         /// Checkpoint to restore: 1-based index from `--list` (1 = newest), checkpoint
-        /// UUID or unique id prefix.
+        /// UUID or unique id prefix. The files that change are shown before you confirm.
         #[arg(long)]
         to: Option<String>,
 
@@ -242,6 +242,16 @@ pub(super) enum Commands {
         /// before its turn ran). The conversation itself is kept.
         #[arg(long, value_name = "SEQ", conflicts_with_all = ["to", "list"], value_parser = crate::commands_session::parse_message_seq)]
         message: Option<i64>,
+        /// Undo the last restore: bring back the files from before it (optionally a
+        /// specific `refs/hespa/rewind-backups/...` snapshot).
+        #[arg(
+            long,
+            value_name = "REF",
+            num_args = 0..=1,
+            default_missing_value = "",
+            conflicts_with_all = ["to", "list", "message"]
+        )]
+        undo: Option<String>,
 
         /// Do not ask for confirmation (required when stdin is not a terminal).
         #[arg(long, short = 'y')]

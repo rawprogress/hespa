@@ -776,24 +776,32 @@ pub(super) async fn handle_v03_modal_key(
                     state.modal = Modal::Checkpoints { selected: next };
                 }
                 KeyCode::Enter => {
-                    if let Some((session_id, checkpoint_id, label, git_head)) =
-                        cps.get(clamped).cloned()
-                    {
-                        if state.demo_mode {
-                            let short: String = git_head.chars().take(7).collect();
-                            state.status_banner = Some(format!("Rewound to `{label}` ({short})"));
-                            state.modal = Modal::None;
-                        } else if let Some(tx) = client_tx {
+                    if let Some((session_id, checkpoint_id, label, _)) = cps.get(clamped).cloned() {
+                        // Confirm first, showing the files the restore changes.
+                        state.rewind_preview = state
+                            .demo_mode
+                            .then(|| crate::app::demo_rewind_preview(checkpoint_id));
+                        state.modal = Modal::RewindConfirm {
+                            session_id,
+                            checkpoint_id,
+                            label,
+                            back_selected: clamped,
+                            scroll: 0,
+                        };
+                        if !state.demo_mode
+                            && let Some(tx) = client_tx
+                        {
                             let _ = tx
-                                .send(ClientFrame::RewindCheckpoint {
+                                .send(ClientFrame::PreviewRewind {
                                     session_id,
                                     checkpoint_id,
                                 })
                                 .await;
-                            state.status_banner = Some(format!("Rewinding to `{label}`…"));
-                            state.modal = Modal::None;
                         }
                     }
+                }
+                KeyCode::Char('u') => {
+                    super::actions::undo_last_rewind(state, client_tx).await;
                 }
                 KeyCode::Char('r') => {
                     if let (Some(sid), Some(tx)) = (state.selected_session_id, client_tx) {
@@ -809,6 +817,64 @@ pub(super) async fn handle_v03_modal_key(
                 _ => {}
             }
         }
+        Modal::RewindConfirm {
+            session_id,
+            checkpoint_id,
+            label,
+            back_selected,
+            scroll,
+        } => match key.code {
+            KeyCode::Enter | KeyCode::Char('y') => {
+                let ready = state
+                    .rewind_preview
+                    .as_ref()
+                    .is_some_and(|p| p.checkpoint_id == checkpoint_id && p.result.is_ok());
+                if !ready {
+                    state.status_banner = Some("The restore preview is not loaded yet".to_owned());
+                } else if state.demo_mode {
+                    state.rewind_preview = None;
+                    state.last_rewind_undo =
+                        Some((session_id, "refs/hespa/rewind-backups/demo".to_owned()));
+                    state.status_banner =
+                        Some(format!("Rewound to `{label}`. Undo with /rewind undo."));
+                    state.modal = Modal::None;
+                } else if let Some(tx) = client_tx {
+                    let _ = tx
+                        .send(ClientFrame::RewindCheckpoint {
+                            session_id,
+                            checkpoint_id,
+                        })
+                        .await;
+                    state.status_banner = Some(format!("Rewinding to `{label}`…"));
+                    state.modal = Modal::None;
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                state.modal = Modal::RewindConfirm {
+                    session_id,
+                    checkpoint_id,
+                    label,
+                    back_selected,
+                    scroll: scroll.saturating_sub(1),
+                };
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                state.modal = Modal::RewindConfirm {
+                    session_id,
+                    checkpoint_id,
+                    label,
+                    back_selected,
+                    scroll: scroll.saturating_add(1),
+                };
+            }
+            KeyCode::Char('n') | KeyCode::Backspace | KeyCode::Char('q') => {
+                state.rewind_preview = None;
+                state.modal = Modal::Checkpoints {
+                    selected: back_selected,
+                };
+            }
+            _ => {}
+        },
         Modal::DiffView {
             session_id,
             task_id,

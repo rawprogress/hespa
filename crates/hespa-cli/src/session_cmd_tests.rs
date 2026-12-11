@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::commands_session::{
     HistoryPage, RewindTarget, history_start, parse_message_seq, run_copy, run_diff, run_follow,
-    run_history, run_pr, run_rewind, run_worktree_change,
+    run_history, run_pr, run_rewind, run_rewind_undo, run_worktree_change,
 };
 
 const BOT: &str = "b0000000-0000-4000-8000-000000000001";
@@ -150,6 +150,26 @@ fn reply(frame: &ClientFrame) -> Vec<ServerFrame> {
             session_id: *session_id,
             checkpoint_id: *checkpoint_id,
             message: "Rewound".to_owned(),
+            undo_ref: Some("refs/hespa/rewind-backups/20261211T120000.000Z".to_owned()),
+        }],
+        ClientFrame::PreviewRewind {
+            session_id,
+            checkpoint_id,
+        } => vec![ServerFrame::RewindPreview {
+            session_id: *session_id,
+            checkpoint_id: *checkpoint_id,
+            workspace: "/tmp/wt/feature-x".to_owned(),
+            files: vec![WorktreeDiffFile {
+                path: "src/lib.rs".to_owned(),
+                status: "M".to_owned(),
+                additions: 1,
+                deletions: 3,
+                patch: String::new(),
+            }],
+        }],
+        ClientFrame::UndoRewind { session_id, .. } => vec![ServerFrame::RewindUndone {
+            session_id: *session_id,
+            message: "Undid the restore".to_owned(),
         }],
         // Two pages: the newest holds only a tool call, the one before it the reply.
         ClientFrame::LoadOlderEvents {
@@ -342,10 +362,28 @@ async fn rewind_lists_then_rewinds_to_the_selected_checkpoint() -> Result<()> {
         true,
     )
     .await?;
+    let frames = sent(&seen);
+    // The preview is fetched before the restore is sent.
+    let preview_at = frames.iter().position(|f| {
+        matches!(
+            f,
+            ClientFrame::PreviewRewind { checkpoint_id, .. } if *checkpoint_id == id(CP_OLD)
+        )
+    });
+    let rewind_at = frames.iter().position(|f| {
+        matches!(
+            f,
+            ClientFrame::RewindCheckpoint { session_id, checkpoint_id }
+                if *session_id == id(FEATURE) && *checkpoint_id == id(CP_OLD)
+        )
+    });
+    assert!(preview_at.is_some() && rewind_at.is_some() && preview_at < rewind_at);
+
+    let (url, seen) = mock_daemon(None).await;
+    run_rewind_undo(&url, "feature x", None, true, false).await?;
     assert!(sent(&seen).iter().any(|f| matches!(
         f,
-        ClientFrame::RewindCheckpoint { session_id, checkpoint_id }
-            if *session_id == id(FEATURE) && *checkpoint_id == id(CP_OLD)
+        ClientFrame::UndoRewind { session_id, backup_ref: None } if *session_id == id(FEATURE)
     )));
 
     let (url, _seen) = mock_daemon(None).await;

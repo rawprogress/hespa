@@ -412,6 +412,15 @@ async fn main() -> Result<()> {
         }) => commands_session::run_pr(&ws_url, &session, title, body, json_output).await,
         Some(Commands::Rewind {
             session,
+            yes,
+            undo: Some(backup_ref),
+            ..
+        }) => {
+            commands_session::run_rewind_undo(&ws_url, &session, Some(backup_ref), yes, json_output)
+                .await
+        }
+        Some(Commands::Rewind {
+            session,
             to,
             message,
             yes,

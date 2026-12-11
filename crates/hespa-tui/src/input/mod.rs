@@ -435,6 +435,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         | Modal::Jobs { .. }
         | Modal::Audit { .. }
         | Modal::Checkpoints { .. }
+        | Modal::RewindConfirm { .. }
         | Modal::DiffView { .. }
         | Modal::Quota
         | Modal::Tasks { .. }
