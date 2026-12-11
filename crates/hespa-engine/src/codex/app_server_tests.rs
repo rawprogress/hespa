@@ -381,7 +381,7 @@ async fn handshake_turn_streaming_usage_plan_and_completion() {
         panic!("turn must end with TurnComplete");
     };
     assert!(!is_error);
-    assert!(result_text.is_none());
+    assert_eq!(result_text.as_deref(), Some("Hi there"));
     assert_eq!(usage.input_tokens, 400);
     assert_eq!(usage.cache_read_tokens, 100);
     assert_eq!(usage.output_tokens, 50);
@@ -755,6 +755,16 @@ async fn interrupt_and_failed_turns_end_with_an_error_turn_complete() {
         matches!(events.last(), Some(EventPayload::TurnComplete { is_error: true, result_text: Some(t), .. }) if t == "Interrupted")
     );
 
+    // Codex keeps reporting the command of the interrupted turn when it finally exits; that
+    // must not show up as new activity (the daemon would take it for a self-started turn).
+    fake.notify(
+        "item/completed",
+        json!({ "threadId": "thr_1", "turnId": "turn_1", "completedAtMs": 1,
+                "item": { "type": "commandExecution", "id": "cmd_late", "command": "sleep 97",
+                          "status": "completed", "aggregatedOutput": "" } }),
+    )
+    .await;
+
     // A failed turn reports its error once.
     let send = handle.send_user_message(Uuid::new_v4(), "fail");
     let (sent, _) = tokio::join!(send, fake.start_turn("turn_2"));
@@ -776,6 +786,135 @@ async fn interrupt_and_failed_turns_end_with_an_error_turn_complete() {
     assert_eq!(errors.len(), 1, "{events:?}");
     assert!(
         matches!(events.last(), Some(EventPayload::TurnComplete { is_error: true, result_text: Some(t), .. }) if t == "boom")
+    );
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            EventPayload::ToolResult { tool_use_id, .. } | EventPayload::ToolCall { tool_use_id, .. }
+                if tool_use_id == "cmd_late"
+        )),
+        "late item of the interrupted turn leaked: {events:?}"
+    );
+    handle.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn mcp_tool_approvals_become_permission_prompts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (connected, mut fake) = connect(
+        config(tmp.path(), PermissionMode::Manual),
+        |mut f| async move {
+            f.initialize().await;
+            f.open_thread("thread/start", "thr_1").await;
+            f
+        },
+    )
+    .await;
+    let (handle, mut rx) = connected.unwrap();
+    let send = handle.send_user_message(Uuid::new_v4(), "remember this");
+    let (sent, _) = tokio::join!(send, fake.start_turn("turn_1"));
+    sent.unwrap();
+    fake.notify(
+        "item/started",
+        json!({ "threadId": "thr_1", "turnId": "turn_1", "startedAtMs": 1,
+                "item": { "type": "mcpToolCall", "id": "mcp_1", "server": "hespa",
+                          "tool": "memory_remember", "status": "inProgress",
+                          "arguments": { "subject": "sky" } } }),
+    )
+    .await;
+    let approval = |id: i64| {
+        json!({ "id": id, "method": "mcpServer/elicitation/request", "params": {
+            "threadId": "thr_1", "turnId": "turn_1", "serverName": "hespa", "mode": "form",
+            "_meta": { "codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"],
+                       "tool_description": "Store a fact", "tool_params": { "subject": "sky" } },
+            "message": "Allow the hespa MCP server to run tool \"memory_remember\"?",
+            "requestedSchema": { "type": "object", "properties": {} } } })
+    };
+
+    // "Always allow" accepts and asks Codex to remember the tool for the session.
+    fake.send(approval(11)).await;
+    let EventPayload::PermissionRequest {
+        request_id,
+        tool_use_id,
+        tool_name,
+        description,
+        input,
+        suggestions,
+    } = wait_for(&mut rx, |e| {
+        matches!(e, EventPayload::PermissionRequest { .. })
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(tool_name, "mcp__hespa__memory_remember");
+    assert_eq!(tool_use_id.as_deref(), Some("mcp_1"));
+    assert_eq!(input, json!({ "subject": "sky" }));
+    assert!(description.unwrap_or_default().contains("memory_remember"));
+    assert_eq!(suggestions.len(), 1);
+    handle
+        .respond_permission(&request_id, PermissionBehavior::AllowAlways, input)
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.recv().await,
+        json!({ "id": 11, "result": { "action": "accept", "content": {}, "_meta": { "persist": "session" } } })
+    );
+
+    // Allow once accepts without persisting; deny declines.
+    fake.send(approval(12)).await;
+    let EventPayload::PermissionRequest {
+        request_id, input, ..
+    } = wait_for(&mut rx, |e| {
+        matches!(e, EventPayload::PermissionRequest { .. })
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    handle
+        .respond_permission(&request_id, PermissionBehavior::AllowOnce, input)
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.recv().await,
+        json!({ "id": 12, "result": { "action": "accept", "content": {} } })
+    );
+    fake.send(approval(13)).await;
+    let EventPayload::PermissionRequest {
+        request_id, input, ..
+    } = wait_for(&mut rx, |e| {
+        matches!(e, EventPayload::PermissionRequest { .. })
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    handle
+        .respond_permission(
+            &request_id,
+            PermissionBehavior::Reject { reason: None },
+            input,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.recv().await,
+        json!({ "id": 13, "result": { "action": "decline" } })
+    );
+
+    // The turn result is the last agent message (channels, notifications, OpenAI API).
+    fake.notify(
+        "item/completed",
+        json!({ "threadId": "thr_1", "turnId": "turn_1", "completedAtMs": 2,
+                "item": { "type": "agentMessage", "id": "msg_1", "text": "Stored it." } }),
+    )
+    .await;
+    fake.complete_turn("turn_1", "completed").await;
+    let events = until_turn_complete(&mut rx).await;
+    assert!(
+        matches!(events.last(), Some(EventPayload::TurnComplete { is_error: false, result_text: Some(t), .. }) if t == "Stored it."),
+        "{events:?}"
     );
     handle.stop().await.unwrap();
 }

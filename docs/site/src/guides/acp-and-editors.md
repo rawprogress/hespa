@@ -37,9 +37,15 @@ The [Agent Client Protocol](https://agentclientprotocol.com) (ACP) connects edit
 ### What you get
 
 - One warm agent process per session. Text, thoughts, tool calls with diffs, plans, slash commands, modes and usage are shown like any other engine's output.
-- Permission requests use the normal Hespa flow (allow once, always, reject). `bypassPermissions` answers them automatically, `manual` asks.
+- Permission requests use the normal Hespa flow (allow once, always, reject). `bypassPermissions` answers them automatically, `manual` asks. A tool card appears once the agent has sent the tool's input, so edit cards show their diff.
 - Hespa's MCP server and the bot's library MCP servers are passed to the agent per session.
-- Sessions resume after a restart when the agent supports it. `/model` and `/mode` switch live.
+- Sessions resume after a restart when the agent supports it. `/model` and `/mode` switch live. `plan` selects the agent's plan mode, whether the agent lists its modes as `modes` or (like OpenCode) as a `mode` configuration option; every other Hespa mode selects the agent's normal mode, so leaving plan mode never keeps the agent in it.
+- Forking a whole thread continues a copy of the agent's conversation (`session/fork`) when the agent supports it (OpenCode, Antigravity). Other agents start the fork as a new conversation and say so.
+
+### OpenCode specifics
+
+- **Permission prompts.** OpenCode allows edits and shell commands without asking by default. Hespa starts it with `edit`, `bash` and `webfetch` set to `ask` (through `OPENCODE_CONFIG_CONTENT`, merged over your own OpenCode configuration and any value you set yourself), so the bot's permission mode decides: `manual` shows a card, `bypassPermissions` allows, `dontAsk` denies.
+- **Hespa tools by name.** Hespa's MCP server is added with OpenCode's Code Mode turned off, so the model calls Hespa tools directly and they appear as `mcp__hespa__<tool>` instead of behind OpenCode's `execute` tool. Its token is passed in the environment, never written into the configuration. A conversation started before this change may be told once by OpenCode that the old `hespa` Code Mode namespace is gone; `/clear` starts a clean one.
 - File reads and writes requested by the agent are limited to the workspace. Hespa does not offer the ACP terminal capability, so the agent's own shell tools (and the [container sandbox](container-sandbox.md), if enabled) apply.
 
 Gemini and Antigravity bots created with `--engine gemini` / `--engine antigravity` also use ACP automatically when the installed CLI supports it (`[engine] native_acp = true`, the default). Set `native_acp = false` to keep the older headless `stream-json` adapters.

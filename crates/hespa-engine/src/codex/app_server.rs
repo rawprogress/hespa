@@ -10,9 +10,9 @@
 //! `item/tool/requestUserInput` becomes a question card. Codex's own prompts, tools and
 //! skills stay untouched.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -111,6 +111,10 @@ pub enum PromptReply {
     UserInput { ids: Vec<(String, String)> },
     /// Legacy `execCommandApproval` / `applyPatchApproval` (`ReviewDecision`).
     Legacy,
+    /// `mcpServer/elicitation/request` that Codex sends to approve an MCP tool call
+    /// (`_meta.codex_approval_kind = "mcp_tool_call"`): accept, accept and remember for the
+    /// session (`_meta.persist = "session"`), or decline.
+    McpToolCall { can_persist_session: bool },
 }
 
 /// A server request waiting for the user.
@@ -149,8 +153,35 @@ pub struct AppServerMapper {
     usage: TurnUsage,
     context: Option<ContextUsage>,
     saw_error: bool,
-    reported_mcp_failures: HashSet<String>,
+    /// Text of the turn's last agent message (the turn result).
+    last_agent_text: Option<String>,
+    /// Recently finished turns: Codex keeps reporting items of an interrupted turn (a
+    /// command still running when `turn/interrupt` returned), which must not show up as
+    /// activity after that turn's `TurnComplete`.
+    finished_turns: VecDeque<String>,
 }
+
+/// How many finished turn ids [`AppServerMapper`] remembers.
+const FINISHED_TURNS_KEPT: usize = 16;
+
+/// Startup notices (config warnings, failing MCP servers from the user's own Codex
+/// config) already shown by this daemon: Codex repeats them on every app-server start,
+/// i.e. after every idle reap, `/clear` or restart.
+fn first_startup_notice(key: String) -> bool {
+    static SEEN: OnceLock<std::sync::Mutex<HashSet<String>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(|| std::sync::Mutex::new(HashSet::new()));
+    seen.lock()
+        .map(|mut set| {
+            if set.len() > 512 {
+                set.clear();
+            }
+            set.insert(key)
+        })
+        .unwrap_or(true)
+}
+
+/// Longest startup notice shown (MCP failures can embed whole HTML error pages).
+const MAX_STARTUP_NOTICE_CHARS: usize = 400;
 
 impl AppServerMapper {
     pub fn new(prefix: impl Into<String>) -> Self {
@@ -160,17 +191,28 @@ impl AppServerMapper {
             usage: TurnUsage::default(),
             context: None,
             saw_error: false,
-            reported_mcp_failures: HashSet::new(),
+            last_agent_text: None,
+            finished_turns: VecDeque::new(),
         }
+    }
+
+    /// Whether `params` belongs to a turn that already finished.
+    fn is_late(&self, params: &Value) -> bool {
+        str_field(params, "turnId").is_some_and(|turn| self.finished_turns.contains(&turn))
     }
 
     /// Maps one server notification.
     pub fn on_notification(&mut self, method: &str, params: &Value) -> Vec<EventPayload> {
+        if (method.starts_with("item/") || method.starts_with("turn/plan/")) && self.is_late(params)
+        {
+            return Vec::new();
+        }
         match method {
             "turn/started" => {
                 self.items.clear();
                 self.usage = TurnUsage::default();
                 self.saw_error = false;
+                self.last_agent_text = None;
                 Vec::new()
             }
             "item/started" => {
@@ -188,6 +230,11 @@ impl AppServerMapper {
                 };
                 if let Some(id) = str_field(item, "id") {
                     self.items.insert(id, item.clone());
+                }
+                if item.get("type").and_then(Value::as_str) == Some("agentMessage")
+                    && let Some(text) = str_field(item, "text").filter(|t| !t.trim().is_empty())
+                {
+                    self.last_agent_text = Some(text);
                 }
                 item_completed(item)
             }
@@ -231,8 +278,12 @@ impl AppServerMapper {
             }
             "warning" => str_field(params, "message")
                 .filter(|m| !m.trim().is_empty())
+                .filter(|m| first_startup_notice(format!("warning\n{m}")))
                 .map(|message| EventPayload::SystemNotice {
-                    message: format!("Codex: {message}"),
+                    message: format!(
+                        "Codex: {}",
+                        truncate_chars(message.trim(), MAX_STARTUP_NOTICE_CHARS)
+                    ),
                 })
                 .into_iter()
                 .collect(),
@@ -293,7 +344,7 @@ impl AppServerMapper {
             .unwrap_or(0);
         usage.context = self.context;
         let (is_error, result_text) = match status.as_str() {
-            "completed" => (false, None),
+            "completed" => (false, self.last_agent_text.take()),
             "interrupted" => (true, Some("Interrupted".to_owned())),
             _ => (true, error_message),
         };
@@ -302,9 +353,89 @@ impl AppServerMapper {
             is_error,
             result_text,
         });
+        if let Some(id) = turn.and_then(|t| str_field(t, "id")) {
+            if self.finished_turns.len() >= FINISHED_TURNS_KEPT {
+                self.finished_turns.pop_front();
+            }
+            self.finished_turns.push_back(id);
+        }
         self.items.clear();
         self.saw_error = false;
+        self.last_agent_text = None;
         events
+    }
+
+    /// An MCP tool call Codex wants approved (`mcpServer/elicitation/request` with
+    /// `_meta.codex_approval_kind = "mcp_tool_call"`), shown as a permission prompt for
+    /// `mcp__<server>__<tool>` and linked to the running `mcpToolCall` item.
+    fn mcp_tool_approval(
+        &self,
+        request_id: String,
+        rpc_id: &Value,
+        params: &Value,
+    ) -> RequestOutcome {
+        let server = str_field(params, "serverName").unwrap_or_default();
+        let meta = params.get("_meta").cloned().unwrap_or(Value::Null);
+        let item = self
+            .items
+            .values()
+            .filter(|item| {
+                item.get("type").and_then(Value::as_str) == Some("mcpToolCall")
+                    && str_field(item, "server").as_deref() == Some(server.as_str())
+                    && str_field(item, "status").as_deref() != Some("completed")
+            })
+            .max_by_key(|item| str_field(item, "id"));
+        let tool = item
+            .and_then(|item| str_field(item, "tool"))
+            .unwrap_or_default();
+        let tool_name = if tool.is_empty() {
+            format!("mcp__{server}")
+        } else {
+            format!("mcp__{server}__{tool}")
+        };
+        let input = meta
+            .get("tool_params")
+            .filter(|p| p.is_object())
+            .cloned()
+            .or_else(|| item.and_then(|item| item.get("arguments")).cloned())
+            .unwrap_or_else(|| json!({}));
+        let can_persist_session = meta
+            .get("persist")
+            .and_then(Value::as_array)
+            .is_some_and(|options| options.iter().any(|o| o.as_str() == Some("session")));
+        let message = str_field(params, "message").filter(|m| !m.trim().is_empty());
+        let description = [
+            message,
+            str_field(&meta, "tool_description").filter(|d| !d.trim().is_empty()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
+        let suggestions = if can_persist_session {
+            vec![session_suggestion(format!(
+                "`{tool_name}` for the rest of this session"
+            ))]
+        } else {
+            Vec::new()
+        };
+        RequestOutcome::Prompt {
+            request_id: request_id.clone(),
+            prompt: OpenPrompt {
+                rpc_id: rpc_id.clone(),
+                reply: PromptReply::McpToolCall {
+                    can_persist_session,
+                },
+            },
+            event: Box::new(EventPayload::PermissionRequest {
+                request_id,
+                tool_use_id: item.and_then(|item| str_field(item, "id")),
+                tool_name,
+                description: (!description.is_empty()).then_some(description),
+                input,
+                suggestions,
+            }),
+        }
     }
 
     fn mcp_status(&mut self, params: &Value) -> Vec<EventPayload> {
@@ -313,18 +444,18 @@ impl AppServerMapper {
         }
         let name = str_field(params, "name").unwrap_or_default();
         let error = str_field(params, "error").unwrap_or_default();
-        // Codex reports a failing server once per startup attempt; tell the user once.
-        if !self
-            .reported_mcp_failures
-            .insert(format!("{name}\n{error}"))
-        {
+        // Codex reports a failing server on every app-server start; tell the user once.
+        if !first_startup_notice(format!("mcp\n{name}\n{error}")) {
             return Vec::new();
         }
         vec![EventPayload::SystemNotice {
             message: if error.is_empty() {
                 format!("MCP server `{name}` failed to start in Codex.")
             } else {
-                format!("MCP server `{name}` failed to start in Codex: {error}")
+                format!(
+                    "MCP server `{name}` failed to start in Codex: {}",
+                    truncate_chars(error.trim(), MAX_STARTUP_NOTICE_CHARS)
+                )
             },
         }]
     }
@@ -531,6 +662,15 @@ impl AppServerMapper {
                     }),
                 }
             }
+            "mcpServer/elicitation/request"
+                if params
+                    .get("_meta")
+                    .and_then(|m| str_field(m, "codex_approval_kind"))
+                    .as_deref()
+                    == Some("mcp_tool_call") =>
+            {
+                self.mcp_tool_approval(request_id, id, params)
+            }
             "mcpServer/elicitation/request" => {
                 let server = str_field(params, "serverName").unwrap_or_default();
                 let message = str_field(params, "message").unwrap_or_default();
@@ -589,6 +729,17 @@ pub fn prompt_reply(reply: &PromptReply, behavior: &PermissionBehavior, input: &
                 }
             }
             json!({ "answers": answers })
+        }
+        PromptReply::McpToolCall {
+            can_persist_session,
+        } => {
+            if !allow {
+                json!({ "action": "decline" })
+            } else if always && *can_persist_session {
+                json!({ "action": "accept", "content": {}, "_meta": { "persist": "session" } })
+            } else {
+                json!({ "action": "accept", "content": {} })
+            }
         }
         PromptReply::Legacy => match (allow, always, behavior) {
             (true, true, _) => json!({ "decision": "approved_for_session" }),

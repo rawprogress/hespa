@@ -199,6 +199,9 @@ pub struct AgentInfo {
     pub load_session: bool,
     /// `sessionCapabilities.resume` (`session/resume`, no history replay).
     pub resume_session: bool,
+    /// `sessionCapabilities.fork` (`session/fork`: a new session continuing a copy of an
+    /// existing one).
+    pub fork_session: bool,
     pub prompt_image: bool,
     pub prompt_embedded_context: bool,
     pub mcp_http: bool,
@@ -275,6 +278,7 @@ impl AgentInfo {
             load_session: flag(&caps, "loadSession", "load_session")
                 || present(&session, "load", "load"),
             resume_session: present(&session, "resume", "resume"),
+            fork_session: present(&session, "fork", "fork"),
             prompt_image: flag(&prompt, "image", "image"),
             prompt_embedded_context: flag(&prompt, "embeddedContext", "embedded_context"),
             mcp_http: flag(&mcp, "http", "http"),
