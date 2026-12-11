@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-11
+
+### Upgrade notes
+- **Replies from local turns are no longer mirrored to chat channels.** A message sent from the CLI, TUI or Web PWA is answered there only, even in a session you once used from Telegram, Discord, Slack, Matrix, Signal or email; prompts sent from a chat are still answered in that chat. Set `mirror = true` on a `[[routes]]` entry for the previous behaviour.
+- **Bots now see `shared/USER.md`.** It used to be referenced in a way no engine loaded. Persona files written by Hespa now carry a managed `hespa:user-core` block; in a workspace inside a git work tree the profile goes to `.hespa/user-core.md` instead, which is excluded through `.git/info/exclude` so it is never committed. Persona files you wrote yourself are not changed.
+- Databases migrate automatically on first start (`hespa.db` v28), with a backup taken before migrating.
+
 ### Added
 - **Isolated Antigravity profile (opt-in).** An Antigravity bot can run `agy acp --gemini-dir <data_dir>/engines/antigravity/<bot_id>` instead of your own `~/.gemini` profile, so your global skills, custom commands and MCP servers stay out of it. Sign-in stays shared. Off by default.
   - Per bot: `hespa bot update <bot> --isolated-profile on|off|default`, Edit Bot in the TUI (field **Profile**, also in demo mode) and in the Web PWA (**Antigravity Profile**).
