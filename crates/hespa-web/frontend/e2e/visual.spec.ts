@@ -142,6 +142,18 @@ async function fromPalette(page: Page, item: string): Promise<void> {
   await palette.getByRole("option", { name: item }).first().click();
 }
 
+/** Waits for finite enter animations (sheets slide, dialogs pop) so geometry is final. */
+function animationsSettled(page: Page): Promise<unknown> {
+  return page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => Number.isFinite(Number(a.effect?.getComputedTiming().endTime)))
+        .map((a) => a.finished.catch(() => undefined))
+    )
+  );
+}
+
 /** Controls inside `dialog` without an accessible name, and whether it sticks out of the viewport. */
 function dialogProblems(page: Page, title: RegExp): Promise<string[]> {
   return page.evaluate((source) => {
@@ -177,6 +189,7 @@ for (const theme of ["dark", "light"] as const) {
       await test.step(d.name, async () => {
         await d.open(page);
         await expect(page.getByRole("dialog", { name: d.title })).toBeVisible();
+        await animationsSettled(page);
         await attachScreenshot(page, testInfo, `dialog-${d.name}-${theme}.png`);
         expect(await dialogProblems(page, d.title), `${d.name}: dialog problems`).toEqual([]);
         await page.keyboard.press("Escape");

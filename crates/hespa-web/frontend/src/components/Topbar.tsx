@@ -58,7 +58,7 @@ const VIEW_HINTS: Partial<Record<ActiveView, string>> = {
   library: "Skills, MCP servers and prompts",
   knowledge: "Shared knowledge docs",
   audit: "Everything bots did, live",
-  quota: "Engine limits and spend",
+  quota: "Usage windows and spend per engine",
   needs_you: "Permissions, questions and reviews waiting on you",
   mission_control: "Everything running right now",
 };
