@@ -523,11 +523,17 @@ pub(super) fn spawn_telegram_sender(
                         let _ = api.send_message(chat_id, &fallback, None).await;
                     }
                 }
-                TgOutbound::SendDeliverables { chat_id, files } => {
+                TgOutbound::SendDeliverables {
+                    chat_id,
+                    files,
+                    report,
+                } => {
+                    let mut failed = Vec::new();
                     for file in files {
                         if let Err(reason) =
                             check_upload_size(file.size_bytes, TELEGRAM_MAX_UPLOAD_BYTES)
                         {
+                            failed.push(format!("{}: {reason}", file.filename));
                             let _ = api
                                 .send_message(
                                     chat_id,
@@ -541,6 +547,7 @@ pub(super) fn spawn_telegram_sender(
                             match crate::common::read_registered_deliverable(&file.path).await {
                                 Ok(b) => b,
                                 Err(err) => {
+                                    failed.push(format!("{}: {err}", file.filename));
                                     let _ = api
                                         .send_message(
                                             chat_id,
@@ -555,6 +562,7 @@ pub(super) fn spawn_telegram_sender(
                         if let Err(reason) =
                             check_upload_size(actual_size, TELEGRAM_MAX_UPLOAD_BYTES)
                         {
+                            failed.push(format!("{}: {reason}", file.filename));
                             let _ = api
                                 .send_message(
                                     chat_id,
@@ -595,6 +603,7 @@ pub(super) fn spawn_telegram_sender(
                                 error = %err,
                                 "failed to upload Telegram deliverable; sending text fallback"
                             );
+                            failed.push(format!("{}: {err}", file.filename));
                             let _ = api
                                 .send_message(
                                     chat_id,
@@ -603,6 +612,9 @@ pub(super) fn spawn_telegram_sender(
                                 )
                                 .await;
                         }
+                    }
+                    if let Some(report) = report {
+                        let _ = report.send(failed);
                     }
                 }
                 TgOutbound::AnswerCallback {

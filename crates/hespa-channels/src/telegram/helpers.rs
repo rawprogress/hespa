@@ -195,6 +195,21 @@ pub enum TelegramCommand {
 /// `/main`, `/stop`, `/cancel`, `/model`, `/effort`, `/mode`, `/memory`, `/goal`,
 /// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/needs`, `/voice`, `/status`, `/help`, `/start`).
 ///
+/// Whether `text` is a command for another bot (`/cmd@other_bot`): Telegram delivers those
+/// to every bot in a group. `own` is this bot's username (unknown = not for another bot).
+#[must_use]
+pub fn command_for_other_bot(text: &str, own: Option<&str>) -> bool {
+    let Some(own) = own.map(|u| u.trim().trim_start_matches('@')) else {
+        return false;
+    };
+    let Some(rest) = text.trim_start().strip_prefix('/') else {
+        return false;
+    };
+    let head = rest.split(char::is_whitespace).next().unwrap_or_default();
+    head.split_once('@')
+        .is_some_and(|(_, target)| !target.eq_ignore_ascii_case(own))
+}
+
 /// Handles Telegram's optional `@botusername` suffix (e.g. `/bots@hespa_bot`).
 /// Returns `None` for normal text and unrecognized slash commands so engine
 /// slash commands can pass through to the bot.

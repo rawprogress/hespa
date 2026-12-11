@@ -8,7 +8,7 @@ Talk to your bots from Telegram, Discord, Slack, Matrix, Signal or email: send p
 - A bot account on the platform:
   - **Telegram**: a bot token from [@BotFather](https://t.me/BotFather).
   - **Discord**: an application with a bot user and the **Message Content** privileged intent enabled, invited to your server.
-  - **Slack**: an app with **Socket Mode** enabled, a bot token (`xoxb-…`) and an app-level token (`xapp-…`) with the `connections:write` scope (plus `files:read` for voice messages).
+  - **Slack**: an app with **Socket Mode** and **Interactivity** enabled (permission buttons), an app-level token (`xapp-…`) with the `connections:write` scope and a bot token (`xoxb-…`) with the bot scopes `chat:write`, `app_mentions:read`, `channels:history`, `groups:history`, `im:history`, `mpim:history`, `files:read` (files and voice messages sent to the bot) and `files:write` (deliverables). Under **Event Subscriptions**, subscribe the bot to `app_mention`, `message.channels`, `message.groups`, `message.im` and `message.mpim`, and enable the **Messages** tab under App Home so people can DM the bot.
   - **Matrix**, **Signal**, **Email**: see [Matrix, Signal and Email](#matrix-signal-and-email) below.
 
 ## Steps
@@ -197,13 +197,15 @@ In group chats, channels and shared rooms a bot only reacts to messages that add
 - a reply to one of the bot's messages (Slack: any message in a thread the bot was
   mentioned in or started),
 - an `@bot` prefix naming one of your Hespa bots (`@coder run the tests`),
-- a command (`/stop`, `/needs`, …),
+- a command (`/stop`, `/needs`, …); on Telegram a command addressed to another bot
+  (`/status@other_bot`) is ignored,
 - a plain answer (`allow`, `deny`, an option) to an open question or permission prompt
   from the person who last addressed the bot in that chat; anyone else answers by
   replying to the prompt, mentioning the bot or using its buttons.
 
 Everything else in the chat is ignored, so the bot does not answer every message between
-people. Direct messages are never gated, and `allowed_user_ids` still applies on top. A
+people. Photos or files sent together as one album (Telegram) or one Slack message make one
+prompt with all of them attached. Direct messages are never gated, and `allowed_user_ids` still applies on top. A
 leading mention of the bot is stripped before the message reaches the session. To let a
 bot read every message of a group again, set `require_mention = false` on a
 [route](#routes) for that chat (optionally only for one `user`):
@@ -261,11 +263,16 @@ hespa channels send telegram "Build is green"            # the bridge's Inbox ch
 hespa channels send slack:C0123456789 "Release notes" --file dist/notes.pdf
 ```
 
-In the TUI `/send <target> [text]` sends the text, or the last reply when you leave it out;
-in the Web PWA every reply has a **send** action. Targets follow the routine rules: an
+In the TUI and the Web PWA `/send <target> [--file <path>] [text]` sends the text, or the
+last reply when you leave out both text and file; `--file` takes an absolute path on the
+daemon host (quote it when it contains spaces). In the Web PWA every reply also has a
+**send** action, and its dialog has a file field. Targets follow the routine rules: an
 explicit chat must be in the bridge allowlist, a channel without a chat goes to its Inbox
-chats (direct messages, or the chats of routes with `inbox = true`). Files must be inside
-the bot's workspace and have a document, image, data, archive, audio or video type.
+chats (direct messages, or the chats of routes with `inbox = true`). Files of a bot must be
+inside its workspace and have a document, image, data, archive, audio or video type. A send
+with a file is confirmed once the upload finished; a file the platform rejects (for example
+because it is too large) is reported as an error, and the chat gets a note with its path
+instead.
 
 ## How it works
 

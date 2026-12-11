@@ -65,12 +65,12 @@ use uuid::Uuid;
 
 use crate::common::{
     ChatRouter, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES, NO_INBOX_TARGET,
-    PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, addresses_hespa_bot,
+    PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, UploadReport, addresses_hespa_bot,
     build_attachment_from_download, channel_delivery_result, check_upload_size, close_daemon_ws,
     connect_daemon_ws, format_bytes, format_deliverable_fallback, format_pairing_reply,
     format_permission_prompt, format_task_event, now_epoch_secs, parse_bot_routing, pick_session,
-    prune_waiter_map, prune_waiter_vec, read_registered_deliverable, resolve_daemon_auth_token,
-    split_message, transcribe_inbound_audio, truncate_chars,
+    prune_waiter_map, prune_waiter_vec, read_registered_deliverable, report_delivery_after_uploads,
+    resolve_daemon_auth_token, split_message, transcribe_inbound_audio, truncate_chars,
 };
 use crate::continuity::ReplyOrigins;
 use crate::interactive::{
@@ -696,6 +696,8 @@ pub(crate) enum OutJob {
     Files {
         target: ChatTarget,
         files: Vec<DeliverableFile>,
+        /// Gets the files that could not be uploaded (`channel_send`).
+        report: Option<UploadReport>,
     },
     Typing {
         chat: String,
@@ -1761,11 +1763,11 @@ impl<T: ChatTransport> CoreState<T> {
         if text.trim().is_empty() {
             return;
         }
-        let chats = self
-            .reply_origins
-            .mirror_chats(session_id, primary.map(|t| t.chat.as_str()), |c| {
-                self.router.mirrors(c)
-            });
+        let chats =
+            self.reply_origins
+                .mirror_chats(session_id, primary.map(|t| t.chat.as_str()), |c| {
+                    self.router.mirrors(c)
+                });
         for chat in chats {
             let target = self
                 .chat_targets
@@ -1882,6 +1884,7 @@ impl<T: ChatTransport> CoreState<T> {
                     .send(OutJob::Files {
                         target: target.clone(),
                         files,
+                        report: None,
                     })
                     .await;
             }
@@ -1893,6 +1896,7 @@ impl<T: ChatTransport> CoreState<T> {
                     .send(OutJob::Files {
                         target: target.clone(),
                         files: vec![file],
+                        report: None,
                     })
                     .await;
             }
@@ -3134,16 +3138,28 @@ impl<T: ChatTransport> CoreState<T> {
             return;
         }
         let id = delivery.id;
-        let result = self.deliver_to_channel(delivery).await;
-        self.send_ws(channel_delivery_result(id, result)).await;
+        match self.deliver_to_channel(delivery).await {
+            // Confirmed once the files are uploaded (or failed), not when they are queued.
+            Ok((chats, uploads)) => {
+                report_delivery_after_uploads(self.ws_out_tx.clone(), id, chats, uploads).await;
+            }
+            Err(err) => self.send_ws(channel_delivery_result(id, Err(err))).await,
+        }
     }
 
     /// Targeted job output and direct sends (`channel_send`): an explicit chat must be
-    /// allowlisted (fail closed); no chat means the Inbox targets. Returns the chats.
+    /// allowlisted (fail closed); no chat means the Inbox targets. Returns the chats and
+    /// the pending upload reports of the files.
     async fn deliver_to_channel(
         &mut self,
         delivery: ChannelDelivery,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<
+        (
+            Vec<String>,
+            Vec<tokio::sync::oneshot::Receiver<Vec<String>>>,
+        ),
+        String,
+    > {
         let targets = match delivery.chat.as_deref().map(str::trim) {
             Some(chat) if self.chat_allowed(chat) => vec![chat.to_owned()],
             Some(chat) => {
@@ -3186,6 +3202,7 @@ impl<T: ChatTransport> CoreState<T> {
             format!("{head}\n{body}")
         };
         let subject = Some(title).filter(|t| !t.is_empty());
+        let mut uploads = Vec::new();
         for chat in &targets {
             self.send_text(
                 &ChatTarget::chat(chat.clone()),
@@ -3196,16 +3213,19 @@ impl<T: ChatTransport> CoreState<T> {
             )
             .await;
             if !delivery.files.is_empty() {
+                let (report, upload) = tokio::sync::oneshot::channel();
                 let _ = self
                     .out_tx
                     .send(OutJob::Files {
                         target: ChatTarget::chat(chat.clone()),
                         files: delivery.files.clone(),
+                        report: Some(report),
                     })
                     .await;
+                uploads.push(upload);
             }
         }
-        Ok(targets)
+        Ok((targets, uploads))
     }
 }
 
@@ -3532,8 +3552,9 @@ async fn send_deliverables<T: ChatTransport>(
     internal_tx: &mpsc::Sender<Internal>,
     target: ChatTarget,
     files: Vec<DeliverableFile>,
-) {
+) -> Vec<String> {
     let limit = transport.caps().max_upload_bytes;
+    let mut failed = Vec::new();
     for file in files {
         let failure = match check_upload_size(file.size_bytes, limit) {
             Err(reason) => Some(reason),
@@ -3556,6 +3577,7 @@ async fn send_deliverables<T: ChatTransport>(
         };
         if let Some(reason) = failure {
             debug!(filename = %file.filename, %reason, "deliverable upload failed; sending a text fallback");
+            failed.push(format!("{}: {reason}", file.filename));
             send_or_enqueue(
                 transport,
                 queue,
@@ -3569,6 +3591,7 @@ async fn send_deliverables<T: ChatTransport>(
             .await;
         }
     }
+    failed
 }
 
 async fn sender_loop<T: ChatTransport>(
@@ -3613,9 +3636,17 @@ async fn sender_loop<T: ChatTransport>(
                 )
                 .await;
             }
-            OutJob::Files { target, files } => {
-                send_deliverables(transport.as_ref(), &mut queue, &internal_tx, target, files)
-                    .await;
+            OutJob::Files {
+                target,
+                files,
+                report,
+            } => {
+                let failed =
+                    send_deliverables(transport.as_ref(), &mut queue, &internal_tx, target, files)
+                        .await;
+                if let Some(report) = report {
+                    let _ = report.send(failed);
+                }
             }
             OutJob::Typing { chat } => transport.typing(chat).await,
             OutJob::DropPrompt { request_id } => {

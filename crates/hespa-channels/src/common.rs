@@ -1242,6 +1242,51 @@ pub async fn read_registered_deliverable(path: &str) -> std::io::Result<Vec<u8>>
 pub(crate) const NO_INBOX_TARGET: &str =
     "no Inbox chat: no direct-message chat in the allowlist and no route with inbox = true";
 
+/// Tells a delivery which of its files could not be uploaded to one chat (`name: reason`).
+pub(crate) type UploadReport = tokio::sync::oneshot::Sender<Vec<String>>;
+
+/// Reports a delivery with files to the daemon once every chat's uploads finished: a file
+/// that could not be uploaded (too large, unreadable, rejected) fails the delivery.
+/// Without files the result goes out right away.
+pub(crate) async fn report_delivery_after_uploads(
+    ws_out_tx: tokio::sync::mpsc::Sender<ClientFrame>,
+    delivery_id: Uuid,
+    chats: Vec<String>,
+    uploads: Vec<tokio::sync::oneshot::Receiver<Vec<String>>>,
+) {
+    if uploads.is_empty() {
+        let _ = ws_out_tx
+            .send(channel_delivery_result(delivery_id, Ok(chats)))
+            .await;
+        return;
+    }
+    tokio::spawn(async move {
+        let mut failed: Vec<String> = Vec::new();
+        for upload in uploads {
+            let report = upload
+                .await
+                .unwrap_or_else(|_| vec!["the upload queue closed".to_owned()]);
+            for item in report {
+                if !failed.contains(&item) {
+                    failed.push(item);
+                }
+            }
+        }
+        let result = if failed.is_empty() {
+            Ok(chats)
+        } else {
+            Err(format!(
+                "the text was sent, but {} file(s) could not be uploaded: {}",
+                failed.len(),
+                failed.join("; ")
+            ))
+        };
+        let _ = ws_out_tx
+            .send(channel_delivery_result(delivery_id, result))
+            .await;
+    });
+}
+
 /// The `channel_delivery_result` frame for a handled delivery.
 pub(crate) fn channel_delivery_result(
     id: Uuid,

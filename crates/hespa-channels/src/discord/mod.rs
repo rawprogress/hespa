@@ -32,7 +32,7 @@ use crate::common::{
     DISCORD_MAX_UPLOAD_BYTES, MAX_INBOUND_ATTACHMENT_BYTES, MAX_RATE_LIMIT_ATTEMPTS,
     MEMORY_RECALL_LIMIT, MultipartBuilder, NO_INBOX_TARGET, PAIRING_REQUEST_COOLDOWN,
     PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, PlatformStatus, SAVE_USAGE,
-    addresses_hespa_bot, build_attachment_from_download, channel_delivery_result,
+    UploadReport, addresses_hespa_bot, build_attachment_from_download, channel_delivery_result,
     check_upload_size, clamp_retry_after_secs, connect_daemon_ws, export_mime_type,
     format_bot_updated, format_btw_reply, format_deliverable_fallback, format_export_caption,
     format_goal_status_changed, format_goal_updated, format_handoff_result, format_kanban_board,
@@ -40,8 +40,8 @@ use crate::common::{
     format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
     now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
     parse_loop_arg, parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map,
-    prune_waiter_vec, resolve_daemon_auth_token, sanitize_filename, spawn_status_reporter,
-    transcribe_inbound_audio,
+    prune_waiter_vec, report_delivery_after_uploads, resolve_daemon_auth_token, sanitize_filename,
+    spawn_status_reporter, transcribe_inbound_audio,
 };
 use crate::continuity::{self, ChatContinuity};
 use crate::interactive::{
@@ -236,6 +236,8 @@ enum DiscordOutbound {
     Deliverables {
         channel_id: String,
         files: Vec<DeliverableFile>,
+        /// Gets the files that could not be uploaded (`channel_send`).
+        report: Option<UploadReport>,
     },
     /// Inbox digest push (retried, but never reported back to the Inbox when undeliverable).
     InboxDigest {

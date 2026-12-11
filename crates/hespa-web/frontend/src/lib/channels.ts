@@ -123,12 +123,22 @@ export function channelSendSummary(report: ChannelSendReport): string {
  * Splits `/send <target> [text]`. The target is `channel[:chat]`; returns `null` when the
  * channel is unknown.
  */
-export function parseSendCommand(arg: string): { target: string; text: string } | null {
+export function parseSendCommand(
+  arg: string
+): { target: string; text: string; file: string | null } | null {
   const trimmed = arg.trim();
   const idx = trimmed.search(/\s/);
   const target = idx === -1 ? trimmed : trimmed.slice(0, idx);
-  const text = idx === -1 ? "" : trimmed.slice(idx).trim();
+  let text = idx === -1 ? "" : trimmed.slice(idx).trim();
   const channel = target.split(":", 1)[0]?.toLowerCase() ?? "";
   if (!(CHANNEL_KINDS as string[]).includes(channel)) return null;
-  return { target, text };
+  // `--file <path>` (or `--file "<path with spaces>"`) right after the target attaches a
+  // file from the daemon host.
+  let file: string | null = null;
+  const flag = /^--file\s+(?:"([^"]+)"|(\S+))\s*/.exec(text);
+  if (flag) {
+    file = flag[1] ?? flag[2] ?? null;
+    text = text.slice(flag[0].length).trim();
+  }
+  return { target, text, file };
 }

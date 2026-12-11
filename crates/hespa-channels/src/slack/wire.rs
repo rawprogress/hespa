@@ -21,14 +21,15 @@ pub struct SlackInboundMessage {
     pub text: String,
     pub ts: String,
     pub thread_ts: Option<String>,
-    /// Audio files shared with the message (transcribed by the shared voice module).
-    pub audio_files: Vec<SlackInboundFile>,
+    /// Files shared with the message: passed to the bot as attachments (audio is
+    /// transcribed by the shared voice module).
+    pub files: Vec<SlackInboundFile>,
     /// The message addresses the bot: an `app_mention`, a `<@bot>` mention or a reply in a
     /// thread the bot started (mention gating in channels).
     pub addressed: bool,
 }
 
-/// An audio file attached to an inbound Slack message.
+/// A file attached to an inbound Slack message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackInboundFile {
     pub name: String,
@@ -154,7 +155,7 @@ pub(super) fn parse_events_api_payload(payload: &Value) -> Option<SlackInboundMe
         .and_then(Value::as_str)
         .map(str::to_owned);
 
-    let audio_files = parse_audio_files(event);
+    let files = parse_files(event);
 
     // The bot's own user id comes with every Events API envelope (`authorizations`).
     let bot_user_id = payload
@@ -184,13 +185,14 @@ pub(super) fn parse_events_api_payload(payload: &Value) -> Option<SlackInboundMe
         text,
         ts,
         thread_ts,
-        audio_files,
+        files,
         addressed,
     })
 }
 
-/// Audio entries of a message's `files` array (needs the `files:read` scope to download).
-pub(super) fn parse_audio_files(event: &Value) -> Vec<SlackInboundFile> {
+/// Entries of a message's `files` array that can be downloaded (needs the `files:read`
+/// scope).
+pub(super) fn parse_files(event: &Value) -> Vec<SlackInboundFile> {
     let Some(files) = event.get("files").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -200,12 +202,9 @@ pub(super) fn parse_audio_files(event: &Value) -> Vec<SlackInboundFile> {
             let name = f
                 .get("name")
                 .and_then(Value::as_str)
-                .unwrap_or("audio")
+                .unwrap_or("file")
                 .to_owned();
             let mimetype = f.get("mimetype").and_then(Value::as_str).map(str::to_owned);
-            if !hespa_voice::is_audio(&name, mimetype.as_deref()) {
-                return None;
-            }
             let url = f
                 .get("url_private_download")
                 .or_else(|| f.get("url_private"))

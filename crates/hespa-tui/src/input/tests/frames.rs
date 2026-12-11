@@ -621,6 +621,28 @@ async fn v5_power_commands_kanban_hooks_and_at_ref_popup_emit_protocol_v5_frames
         },
     });
     assert_eq!(state.status_banner.as_deref(), Some("Sent to telegram:42."));
+    // `--file` attaches a file on the daemon host; the text is then optional.
+    state.composer_set("/send slack --file \"/srv/out/my report.pdf\"");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendToChannel { ref target, ref text, file: Some(ref file), .. })
+            if target == "slack" && text.is_empty() && file == "/srv/out/my report.pdf"
+    ));
+    assert_eq!(
+        crate::input::actions::split_file_flag("--file /a/b.txt notes"),
+        (Some("/a/b.txt".to_owned()), "notes")
+    );
+    assert_eq!(
+        crate::input::actions::split_file_flag("--filed text"),
+        (None, "--filed text")
+    );
     // An unknown target is refused locally.
     state.composer_set("/send pigeon hello");
     state.slash_popup_dismissed = true;

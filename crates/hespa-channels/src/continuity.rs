@@ -432,7 +432,10 @@ mod tests {
                 false,
             ),
         );
-        tg.observe(sid, &user_message(Uuid::new_v4(), Some(MessageOrigin::Local), false));
+        tg.observe(
+            sid,
+            &user_message(Uuid::new_v4(), Some(MessageOrigin::Local), false),
+        );
         tg.retarget(sid, "3");
         let all = |_: &str| true;
         assert_eq!(tg.mirror_chats(sid, None, all), vec!["1", "2", "3"]);

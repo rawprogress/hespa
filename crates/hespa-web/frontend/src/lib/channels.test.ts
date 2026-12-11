@@ -96,8 +96,19 @@ describe("channel send", () => {
     expect(parseSendCommand("telegram:42 build is green")).toEqual({
       target: "telegram:42",
       text: "build is green",
+      file: null,
     });
-    expect(parseSendCommand("slack")).toEqual({ target: "slack", text: "" });
+    expect(parseSendCommand("slack")).toEqual({ target: "slack", text: "", file: null });
+    expect(parseSendCommand("slack --file /tmp/report.pdf weekly report")).toEqual({
+      target: "slack",
+      text: "weekly report",
+      file: "/tmp/report.pdf",
+    });
+    expect(parseSendCommand('telegram:42 --file "/tmp/my report.pdf"')).toEqual({
+      target: "telegram:42",
+      text: "",
+      file: "/tmp/my report.pdf",
+    });
     expect(parseSendCommand("pigeon hi")).toBeNull();
     expect(parseSendCommand("")).toBeNull();
   });

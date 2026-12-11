@@ -915,12 +915,20 @@ async fn inbox_pushes_and_deliveries_follow_the_rules() {
         .await;
     let mut texts = Vec::new();
     let mut files = Vec::new();
+    let mut reports = Vec::new();
     while let Ok(job) = h.out_rx.try_recv() {
         match job {
             OutJob::Text {
                 target, text, kind, ..
             } => texts.push((target.chat, text, kind)),
-            OutJob::Files { target, files: f } => files.push((target.chat, f.len())),
+            OutJob::Files {
+                target,
+                files: f,
+                report,
+            } => {
+                files.push((target.chat, f.len()));
+                reports.push(report.expect("channel_send waits for the upload"));
+            }
             _ => {}
         }
     }
@@ -928,7 +936,21 @@ async fn inbox_pushes_and_deliveries_follow_the_rules() {
     assert_eq!(texts[0].2, MessageKind::Delivery);
     assert!(texts[0].1.contains("Morning briefing [@coder]"));
     assert_eq!(files, vec![(GROUP.to_owned(), 1)]);
-    assert_eq!(results(h.frames()), vec![(vec![GROUP.to_owned()], None)]);
+    // The result waits for the upload.
+    tokio::task::yield_now().await;
+    assert!(results(h.frames()).is_empty());
+    for report in reports {
+        let _ = report.send(Vec::new());
+    }
+    let mut done = Vec::new();
+    for _ in 0..100 {
+        done = results(h.frames());
+        if !done.is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(done, vec![(vec![GROUP.to_owned()], None)]);
     let dropped = route_fixtures::delivery(ChannelKind::Matrix, Some("room-x"), h.bot.id);
     h.state
         .handle_server_frame(ServerFrame::ChannelDelivery { delivery: dropped })

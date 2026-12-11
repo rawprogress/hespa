@@ -255,6 +255,7 @@ impl SlackBridgeState {
                                     channel_id: target.channel_id.clone(),
                                     thread_ts: target.thread_ts.clone(),
                                     files: files.clone(),
+                                    report: None,
                                 })
                                 .await;
                         }
@@ -267,6 +268,7 @@ impl SlackBridgeState {
                                     channel_id: target.channel_id.clone(),
                                     thread_ts: target.thread_ts.clone(),
                                     files: vec![file.clone()],
+                                    report: None,
                                 })
                                 .await;
                         }
@@ -690,6 +692,7 @@ impl SlackBridgeState {
                             channel_id: target.channel_id,
                             thread_ts: target.thread_ts,
                             files,
+                            report: None,
                         })
                         .await;
                 }
@@ -704,6 +707,7 @@ impl SlackBridgeState {
                         channel_id: target.channel_id,
                         thread_ts: target.thread_ts,
                         files: vec![file],
+                        report: None,
                     })
                     .await;
             }

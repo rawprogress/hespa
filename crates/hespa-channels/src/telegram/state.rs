@@ -57,6 +57,7 @@ impl BridgeState {
             resolved_permissions: HashMap::new(),
             prompts: PromptTracker::default(),
             debouncer: CollectDebouncer::new(0),
+            albums: HashMap::new(),
             pairing_requested_at: HashMap::new(),
             pending_pairing_replies: HashSet::new(),
         }
@@ -141,22 +142,39 @@ impl BridgeState {
                 targets => Ok(targets),
             },
         };
-        let result = match targets {
-            Ok(targets) => {
-                let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
-                for &chat_id in &targets {
-                    self.send_inbox_digest(chat_id, text.clone()).await;
-                    if !delivery.files.is_empty() {
-                        self.send_deliverables(chat_id, delivery.files.clone())
-                            .await;
-                    }
-                }
-                Ok(targets.iter().map(ToString::to_string).collect())
+        let targets = match targets {
+            Ok(targets) => targets,
+            Err(err) => {
+                self.send_ws(channel_delivery_result(delivery.id, Err(err)))
+                    .await;
+                return;
             }
-            Err(err) => Err(err),
         };
-        self.send_ws(channel_delivery_result(delivery.id, result))
-            .await;
+        let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
+        let mut uploads = Vec::new();
+        for &chat_id in &targets {
+            self.send_inbox_digest(chat_id, text.clone()).await;
+            if !delivery.files.is_empty() {
+                let (report, upload) = tokio::sync::oneshot::channel();
+                let _ = self
+                    .tg_out_tx
+                    .send(TgOutbound::SendDeliverables {
+                        chat_id,
+                        files: delivery.files.clone(),
+                        report: Some(report),
+                    })
+                    .await;
+                uploads.push(upload);
+            }
+        }
+        // Confirmed once the files are uploaded (or failed), not when they are queued.
+        report_delivery_after_uploads(
+            self.ws_out_tx.clone(),
+            delivery.id,
+            targets.iter().map(ToString::to_string).collect(),
+            uploads,
+        )
+        .await;
     }
 
     pub(super) async fn flush_debounced(&mut self, now: Instant) {
@@ -164,6 +182,57 @@ impl BridgeState {
         for (chat_id, text, attachments) in ready {
             self.dispatch_plain_text(chat_id, &text, attachments).await;
         }
+        let done: Vec<(i64, String)> = self
+            .albums
+            .iter()
+            .filter(|(_, a)| a.deadline <= now)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in done {
+            if let Some(album) = self.albums.remove(&key) {
+                self.dispatch_to_bot(key.0, &album.target_bot, album.text, album.attachments)
+                    .await;
+            }
+        }
+    }
+
+    /// When the next collected album is complete.
+    pub(super) fn next_album_deadline(&self) -> Option<Instant> {
+        self.albums.values().map(|a| a.deadline).min()
+    }
+
+    /// Adds a downloaded album item; the album goes out as one message when complete.
+    pub(super) fn collect_album_item(
+        &mut self,
+        chat_id: i64,
+        album: String,
+        target_bot: String,
+        text: String,
+        attachments: Vec<Attachment>,
+        now: Instant,
+    ) {
+        let deadline = now + ALBUM_QUIET;
+        let entry = self
+            .albums
+            .entry((chat_id, album))
+            .or_insert_with(|| PendingAlbum {
+                target_bot: target_bot.clone(),
+                text: String::new(),
+                attachments: Vec::new(),
+                deadline,
+            });
+        let text = text.trim();
+        if !text.is_empty() {
+            // The caption (usually on one item) also carries any `@bot` routing.
+            if entry.text.is_empty() {
+                entry.target_bot = target_bot;
+            } else {
+                entry.text.push_str("\n\n");
+            }
+            entry.text.push_str(text);
+        }
+        entry.attachments.extend(attachments);
+        entry.deadline = deadline;
     }
 
     pub(super) async fn request_dm_pairing(&mut self, chat: &TgChat) {
@@ -410,7 +479,11 @@ impl BridgeState {
         }
         let _ = self
             .tg_out_tx
-            .send(TgOutbound::SendDeliverables { chat_id, files })
+            .send(TgOutbound::SendDeliverables {
+                chat_id,
+                files,
+                report: None,
+            })
             .await;
     }
 
