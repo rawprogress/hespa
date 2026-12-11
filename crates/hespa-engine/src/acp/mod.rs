@@ -313,10 +313,10 @@ impl AcpEngineFactory {
             events: std::sync::Mutex::new(Some(tx)),
             state: std::sync::Mutex::new(State {
                 permissions: config.permissions,
-                mapper: if agent.preset.is_some_and(|p| p.name == ANTIGRAVITY_PRESET) {
-                    UpdateMapper::antigravity()
-                } else {
-                    UpdateMapper::default()
+                mapper: match agent.preset.map(|p| p.name) {
+                    Some(ANTIGRAVITY_PRESET) => UpdateMapper::antigravity(),
+                    Some("opencode") => UpdateMapper::opencode(),
+                    _ => UpdateMapper::default(),
                 },
                 ..State::default()
             }),
@@ -1004,7 +1004,14 @@ async fn handshake(
     }
 
     let mut servers = config.extra_mcp_servers.clone();
-    if let Some(mcp) = &mcp {
+    // A generated agent profile (OpenCode endpoint bots) may define Hespa's server itself.
+    let profile_server = config
+        .extra_env
+        .iter()
+        .find(|(k, _)| k == presets::PROFILE_MCP_SERVER_ENV)
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.trim().is_empty());
+    if let Some(mcp) = mcp.as_ref().filter(|_| profile_server.is_none()) {
         let mut entry = json!({"type": "http", "url": mcp.url});
         if let (Some(token), Some(obj)) = (&mcp.bearer_token, entry.as_object_mut()) {
             obj.insert(
@@ -1018,6 +1025,7 @@ async fn handshake(
     let mcp_names: Vec<String> = mcp_servers
         .iter()
         .filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_owned))
+        .chain(profile_server)
         .collect();
     shared.with_state(|st| {
         st.agent = agent.clone();

@@ -77,6 +77,7 @@ Hespa fetches `GET {base_url}/models` through the daemon with your key and lists
 - When the bot runs, the key is put into OpenCode's environment as `HESPA_ENDPOINT_API_KEY`. It is not passed on the command line and not written to the generated configuration, which references `{env:HESPA_ENDPOINT_API_KEY}` instead.
 - Hespa writes each endpoint bot's OpenCode configuration and database to `<data_dir>/engines/opencode/<bot id>/` (`OPENCODE_CONFIG`, `OPENCODE_DB`). Your own OpenCode configuration and logins are not changed. OpenCode still reads your global configuration, so global settings such as custom instructions apply to endpoint bots too.
 - Deleting the bot removes its stored key and its OpenCode directory.
+- The generated configuration also defines Hespa's MCP server with OpenCode's Code Mode turned off, so the model calls Hespa tools directly and they appear as `mcp__hespa__<tool>` in the timeline, permission rules and statistics. The server's token is passed in the environment (`HESPA_MCP_BEARER_TOKEN`), not written to the file.
 
 ## Troubleshooting
 

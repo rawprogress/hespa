@@ -9,7 +9,8 @@ use hespa_engine::secrets::{
 use hespa_proto::{AuthMode, SandboxMode, SecretString, managed_key_env, normalize_base_url};
 
 use crate::endpoint::{
-    LAUNCH_FETCH_TIMEOUT, opencode_profile_dir, render_opencode_config, write_opencode_profile,
+    HESPA_MCP_SERVER, LAUNCH_FETCH_TIMEOUT, add_hespa_mcp_server, opencode_profile_dir,
+    render_opencode_config, write_opencode_profile,
 };
 
 /// `base_url` / `api_key_env` of a custom-endpoint auth mode.
@@ -216,9 +217,21 @@ impl SessionManager {
                 }
             },
         };
-        let config = render_opencode_config(&base, key.is_some(), &models, bot.model.as_deref());
+        let mut config =
+            render_opencode_config(&base, key.is_some(), &models, bot.model.as_deref());
+        let mcp_url = self.mcp_url.read().await.clone();
+        if let Some(url) = &mcp_url {
+            add_hespa_mcp_server(&mut config, url);
+        }
         let dir = opencode_profile_dir(self.store.data_dir(), bot.id);
-        Ok(write_opencode_profile(&dir, &config)?)
+        let mut env = write_opencode_profile(&dir, &config)?;
+        if mcp_url.is_some() {
+            env.push((
+                hespa_engine::acp::presets::PROFILE_MCP_SERVER_ENV.to_owned(),
+                HESPA_MCP_SERVER.to_owned(),
+            ));
+        }
+        Ok(env)
     }
 
     /// Removes what Hespa keeps for an endpoint bot: its OpenCode profile directory and

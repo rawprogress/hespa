@@ -22,6 +22,11 @@ use crate::util::{binary_exists_on_path, output_with_busy_retry};
 /// appears in a file or on the command line.
 pub const OPENCODE_ENDPOINT_KEY_VAR: &str = "HESPA_ENDPOINT_API_KEY";
 
+/// Set (to the server name) in the launch environment when the generated OpenCode
+/// profile already defines Hespa's MCP server (with Code Mode off, so its tools are
+/// called directly); the ACP `mcpServers` list then leaves that server out.
+pub const PROFILE_MCP_SERVER_ENV: &str = "HESPA_PROFILE_MCP_SERVER";
+
 /// Upper bound for one `--help` / `--version` probe.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 

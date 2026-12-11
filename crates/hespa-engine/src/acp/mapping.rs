@@ -270,6 +270,28 @@ fn antigravity_mcp_view(state: &ToolCallState, servers: &[String]) -> Option<(St
     Some((format!("mcp__{server}__{tool}"), state.input()))
 }
 
+/// `mcp__<server>__<tool>` for an OpenCode call of an MCP tool of a known server, which
+/// OpenCode names (and titles) `<server>_<tool>`. `None` for every other tool.
+fn opencode_mcp_name(state: &ToolCallState, servers: &[String]) -> Option<String> {
+    if state.diff().is_some() {
+        return None;
+    }
+    let name = state
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .or_else(|| Some(state.title.trim()).filter(|t| !t.is_empty()))?;
+    let server = servers
+        .iter()
+        .filter(|s| {
+            name.strip_prefix(s.as_str())
+                .is_some_and(|t| t.len() > 1 && t.starts_with('_'))
+        })
+        .max_by_key(|s| s.len())?;
+    Some(format!("mcp__{server}__{}", &name[server.len() + 1..]))
+}
+
 /// Minimal unified-style diff for a tool result (`-` old lines, `+` new lines).
 fn render_diff(path: &str, old: Option<&str>, new: &str) -> String {
     let mut out = format!("--- {path}\n+++ {path}\n");
@@ -390,6 +412,8 @@ pub struct UpdateMapper {
     /// Antigravity (`agy acp`) shapes: MCP calls through `call_mcp_tool` / eager
     /// `mcp_<server>_<tool>` names and `ask_question`. Off for every other agent.
     antigravity: bool,
+    /// OpenCode (`opencode acp`): MCP tools it calls directly are titled `<server>_<tool>`.
+    opencode: bool,
     /// MCP server names passed in `session/new` (resolves eager `mcp_<server>_<tool>`).
     mcp_servers: Vec<String>,
 }
@@ -405,6 +429,15 @@ impl UpdateMapper {
         }
     }
 
+    /// Mapper for OpenCode sessions (`opencode acp`): MCP tools, which OpenCode titles
+    /// `<server>_<tool>`, are reported as `mcp__<server>__<tool>`.
+    pub fn opencode() -> Self {
+        Self {
+            opencode: true,
+            ..Self::default()
+        }
+    }
+
     /// Records the MCP server names of the session (used by the Antigravity mapping).
     pub fn set_mcp_servers(&mut self, names: Vec<String>) {
         self.mcp_servers = names;
@@ -416,6 +449,11 @@ impl UpdateMapper {
             && let Some(view) = antigravity_mcp_view(state, &self.mcp_servers)
         {
             return view;
+        }
+        if self.opencode
+            && let Some(name) = opencode_mcp_name(state, &self.mcp_servers)
+        {
+            return (name, state.input());
         }
         (state.tool_name(), state.input())
     }
@@ -1186,5 +1224,38 @@ mod tests {
         pending_question(&mut m);
         let out = m.finish_turn(Ok(&json!({"stopReason": "end_turn"})), 5, false);
         assert!(results(&out).iter().all(|(_, _, is_error)| *is_error));
+    }
+
+    #[test]
+    fn opencode_mcp_tools_get_claude_style_names() {
+        let mut m = UpdateMapper::opencode();
+        m.set_mcp_servers(vec!["hespa".to_owned()]);
+        let (events, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1",
+            "title": "hespa_memory_remember", "kind": "other", "status": "pending"
+        }));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EventPayload::ToolCall { tool_name, .. } if tool_name == "mcp__hespa__memory_remember"
+        )));
+        // Native tools and other agents keep their names.
+        let (events, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t2",
+            "title": "bash", "kind": "execute", "status": "pending"
+        }));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EventPayload::ToolCall { tool_name, .. } if tool_name == "Execute"
+        )));
+        let mut plain = UpdateMapper::default();
+        plain.set_mcp_servers(vec!["hespa".to_owned()]);
+        let (events, _) = plain.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t3",
+            "title": "hespa_memory_remember", "status": "pending"
+        }));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EventPayload::ToolCall { tool_name, .. } if tool_name == "hespa_memory_remember"
+        )));
     }
 }

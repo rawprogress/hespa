@@ -329,6 +329,27 @@ pub fn render_opencode_config(
     config
 }
 
+/// Adds Hespa's loopback MCP server to a generated OpenCode config with Code Mode off, so
+/// OpenCode offers its tools to the model directly (and reports them by name) instead of
+/// behind its `execute` script tool. The token comes from the process environment.
+pub fn add_hespa_mcp_server(config: &mut Value, mcp_url: &str) {
+    let server = json!({
+        "type": "remote",
+        "url": mcp_url,
+        "headers": {
+            "Authorization": format!("Bearer {{env:{}}}", hespa_engine::acp::MCP_TOKEN_ENV),
+        },
+        "oauth": false,
+        "codemode": false,
+    });
+    if let Some(obj) = config.as_object_mut() {
+        obj.insert("mcp".to_owned(), json!({ HESPA_MCP_SERVER: server }));
+    }
+}
+
+/// Name of Hespa's MCP server in agent configurations.
+pub const HESPA_MCP_SERVER: &str = "hespa";
+
 /// Writes `config` to `<dir>/opencode.json` (directory `0700`, file `0600`) and returns
 /// the variables that point OpenCode at it and at the bot's own session database.
 pub fn write_opencode_profile(dir: &Path, config: &Value) -> io::Result<Vec<(String, String)>> {
@@ -434,6 +455,20 @@ mod tests {
                 .is_none()
         );
         assert!(keyless.get("model").is_none());
+    }
+
+    #[test]
+    fn hespa_mcp_server_has_code_mode_off_and_an_env_token() {
+        let mut config = render_opencode_config("http://localhost:11434/v1", false, &[], None);
+        add_hespa_mcp_server(&mut config, "http://127.0.0.1:7420/mcp");
+        let server = &config["mcp"]["hespa"];
+        assert_eq!(server["type"], "remote");
+        assert_eq!(server["url"], "http://127.0.0.1:7420/mcp");
+        assert_eq!(server["codemode"], false);
+        assert_eq!(
+            server["headers"]["Authorization"],
+            "Bearer {env:HESPA_MCP_BEARER_TOKEN}"
+        );
     }
 
     #[test]
