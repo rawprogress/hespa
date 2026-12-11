@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.5.8] - 2026-12-11
+
 ### Upgrade notes
 - Database schema v32 (v31 adds one column for evolution rollbacks, v32 a table of the chats each session talks to); a pre-migration backup is written as usual.
 - Saving a knowledge doc under the name of an existing one no longer replaces it silently: `hespa knowledge save` needs `--overwrite`, and `save_knowledge` clients pass `overwrite: true`.
