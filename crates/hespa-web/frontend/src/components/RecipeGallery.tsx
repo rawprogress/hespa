@@ -133,7 +133,7 @@ export function RecipeGalleryDialog({
           <NativeSelect
             value={botId}
             onChange={(e) => setBotId(e.target.value)}
-            className="h-7 w-48 text-xs"
+            className="h-9 w-48 sm:h-7 sm:text-xs"
           >
             {bots.map((b) => (
               <option key={b.id} value={b.id}>

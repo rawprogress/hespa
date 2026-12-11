@@ -134,7 +134,7 @@ export function LibraryView() {
             id="library-assign-bot"
             value={activeBot}
             onChange={(e) => handleBotChange(e.target.value)}
-            className="h-7 w-40 text-xs"
+            className="h-9 w-40 sm:h-7 sm:text-xs"
           >
             {bots.map((b) => (
               <option key={b.id} value={b.id}>

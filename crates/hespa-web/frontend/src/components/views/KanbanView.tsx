@@ -406,7 +406,7 @@ export function KanbanView() {
             aria-label="Kanban board"
             value={kanbanBoardName}
             onChange={(e) => switchKanbanBoard(e.target.value)}
-            className="h-7 w-40 text-xs"
+            className="h-9 w-40 sm:h-7 sm:text-xs"
           >
             <option value="">All boards</option>
             {knownBoards.map((b) => (
