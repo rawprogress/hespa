@@ -3,7 +3,8 @@
 ## TUI demo
 
 The TUI has a demo mode with sample bots, threads, worktree diffs, a Kanban board,
-Playbooks, Needs-You items and Inbox entries. It needs no engine CLI and does not start
+Playbooks, Needs-You items and Inbox entries. The `ws-auth-audit` thread of `architect` shows
+inline images (an attached sketch and a tool screenshot; `v` or a click opens the viewer). It needs no engine CLI and does not start
 or contact a daemon.
 
 ```bash
