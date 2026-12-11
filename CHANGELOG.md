@@ -13,6 +13,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - **ACP agents**: forking a whole thread of an agent that supports `session/fork` (OpenCode, Antigravity) continues the parent's conversation instead of starting empty.
   - **Claude Code**: the "has not been tested with this Hespa release" notice appears once per daemon run instead of after every `/clear` or model switch.
 
+### Internal
+- The release workflow tries each GitHub attestation (build provenance, SBOM) up to three times with a pause in between. If Sigstore stays unavailable, the release is still published with its minisign-signed checksums and the job summary warns that the attestation is missing (a transient Sigstore 502 blocked the v0.5.5 release).
+
 ## [0.5.5] - 2026-12-11
 
 ### Upgrade notes
