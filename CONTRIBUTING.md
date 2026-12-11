@@ -37,7 +37,7 @@ Thank you for your interest in contributing to Hespa. Hespa is deliberately lean
 
 ## Local Development Checks
 
-Hespa targets **Rust 1.89+** (Edition 2024). Before submitting a pull request, run the exact checks enforced by CI:
+Hespa builds with the current **stable** Rust (pinned by channel in `rust-toolchain.toml`, with `rustfmt` and `clippy`) and supports **Rust 1.91+** (Edition 2024; `rust-version` in `Cargo.toml`). The `msrv` CI job runs `cargo check --workspace --all-targets` on exactly that version, so raise `rust-version` in the same pull request when a dependency bump or a newly stabilized API needs a newer compiler, and note it in the CHANGELOG. Before submitting a pull request, run the exact checks enforced by CI:
 
 ```bash
 cargo fmt --all -- --check

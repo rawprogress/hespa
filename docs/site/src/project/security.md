@@ -105,6 +105,9 @@ and give `read` to anything else. See [Hub](../guides/hub.md).
   earlier exports, transcripts) are not touched.
 - **Signed updates.** Releases are verified with a minisign signature before they are
   installed, and a failing update rolls back.
+- **SBOM and provenance.** Every release attaches a CycloneDX SBOM
+  (`hespa-<tag>-sbom.cdx.json`) and GitHub build provenance attestations for its archives;
+  check one with `gh attestation verify <archive> --repo rawprogress/hespa`.
 - **No telemetry.** The only network call Hespa makes on its own is the opt-out update
   check.
 

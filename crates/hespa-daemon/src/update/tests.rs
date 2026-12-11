@@ -173,12 +173,22 @@ fn each_target_resolves_exactly_its_own_archive_and_checksum() {
         let name = rel.archive_name(target);
         let asset = rel.asset(&name).unwrap();
         assert_eq!(asset.name, name);
-        assert!(asset.browser_download_url.ends_with(&format!("-{target}.tar.gz")));
+        assert!(
+            asset
+                .browser_download_url
+                .ends_with(&format!("-{target}.tar.gz"))
+        );
         assert_eq!(parsed.get(&name), Some(&format!("{:064x}", i + 1)));
     }
     // The gnu name is a prefix of nothing and the musl name never matches a gnu asset.
-    assert!(rel.asset("hespa-v1.2.3-x86_64-unknown-linux.tar.gz").is_none());
-    assert!(rel.asset(&rel.archive_name("riscv64gc-unknown-linux-musl")).is_none());
+    assert!(
+        rel.asset("hespa-v1.2.3-x86_64-unknown-linux.tar.gz")
+            .is_none()
+    );
+    assert!(
+        rel.asset(&rel.archive_name("riscv64gc-unknown-linux-musl"))
+            .is_none()
+    );
 }
 
 #[test]

@@ -389,11 +389,13 @@ impl ChatTransport for FakeTransport {
     }
 
     async fn send(&self, message: OutboundMessage) -> Result<Option<String>, ChannelError> {
-        if self
+        // `fetch_update` was renamed to `try_update` in Rust 1.95; keep the old name for the MSRV.
+        #[allow(deprecated)]
+        let reject = self
             .reject_next
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok()
-        {
+            .is_ok();
+        if reject {
             return Err(ChannelError::Rejected {
                 service: "fake",
                 description: "550 no such user".to_owned(),
