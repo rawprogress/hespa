@@ -600,11 +600,11 @@ impl Store {
 
         let conn = self.lock_conn();
         let tx = conn.unchecked_transaction()?;
-        let next_seq: i64 = tx
+        let (next_seq, session_bot_id): (i64, String) = tx
             .query_row(
-                "SELECT last_seq + 1 FROM sessions WHERE id = ?1",
+                "SELECT last_seq + 1, bot_id FROM sessions WHERE id = ?1",
                 params![sid_str],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?
             .ok_or(DbError::SessionNotFound(session_id))?;
@@ -613,6 +613,31 @@ impl Store {
             "INSERT INTO events (session_id, seq, ts, payload_json, event_kind) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![sid_str, next_seq, now_str, payload_json, event_kind],
         )?;
+        // Daily usage totals behind the Quota view (kept when history is pruned).
+        if let EventPayload::TurnComplete { usage, .. } = &payload {
+            use super::retention::to_i64;
+            tx.execute(
+                "INSERT INTO usage_daily (bot_id, day, turns, cost_usd, input_tokens, output_tokens,
+                                          cache_read_tokens, cache_creation_tokens)
+                 VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (bot_id, day) DO UPDATE SET
+                    turns = turns + 1,
+                    cost_usd = cost_usd + excluded.cost_usd,
+                    input_tokens = input_tokens + excluded.input_tokens,
+                    output_tokens = output_tokens + excluded.output_tokens,
+                    cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+                    cache_creation_tokens = cache_creation_tokens + excluded.cache_creation_tokens",
+                params![
+                    session_bot_id,
+                    now.format("%Y-%m-%d").to_string(),
+                    usage.cost_usd,
+                    to_i64(usage.input_tokens),
+                    to_i64(usage.output_tokens),
+                    to_i64(usage.cache_read_tokens),
+                    to_i64(usage.cache_creation_tokens),
+                ],
+            )?;
+        }
         tx.execute(
             "UPDATE sessions SET last_seq = ?1, updated_at = ?2 WHERE id = ?3",
             params![next_seq, now_str, sid_str],

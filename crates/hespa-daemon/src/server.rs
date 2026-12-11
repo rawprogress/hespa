@@ -33,7 +33,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::manager::{DaemonBroadcast, SessionManager, health_json};
+use crate::manager::{DaemonBroadcast, SessionManager, health_json, health_json_detailed};
 use crate::update::UpdateCommand;
 
 mod broadcast;

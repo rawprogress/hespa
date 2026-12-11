@@ -362,6 +362,7 @@ pub enum CommandAction {
     BoardSettings,
     OpenHooks,
     OpenConfigIssues,
+    OpenMaintenance,
     OpenQuota,
     OpenHosts,
     CopyLastReply,
@@ -716,6 +717,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     },
     PaletteCommand {
         category: MenuCategory::System,
+        action: CommandAction::OpenMaintenance,
+        label: "Maintenance & Retention",
+        shortcut: "/maintenance",
+        keywords: "retention prune cleanup vacuum database size disk history audit settings doctor",
+    },
+    PaletteCommand {
+        category: MenuCategory::System,
         action: CommandAction::CopyLastReply,
         label: "Copy Last Reply",
         shortcut: "Ctrl+Y · /copy",
@@ -932,6 +940,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     SlashCommandDef {
         name: "/config-issues",
         tooltip: "Config problems (unknown keys, newer version)",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/maintenance",
+        tooltip: "Data retention & database maintenance",
         takes_arg: false,
     },
     SlashCommandDef {
@@ -1348,6 +1361,7 @@ pub enum SlashCommand {
     EpicReject(Option<String>),
     Hooks,
     ConfigIssues,
+    Maintenance,
     Bots,
     NewBot,
     NewThread(String),
@@ -1437,6 +1451,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/plans" => Some(SlashCommand::EpicPlans),
         "/hooks" | "/hook" => Some(SlashCommand::Hooks),
         "/config-issues" | "/config-check" => Some(SlashCommand::ConfigIssues),
+        "/maintenance" | "/retention" => Some(SlashCommand::Maintenance),
         "/bots" | "/bot" => Some(SlashCommand::Bots),
         "/new" => Some(SlashCommand::NewBot),
         "/thread" => Some(SlashCommand::NewThread(arg)),

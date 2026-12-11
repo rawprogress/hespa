@@ -423,6 +423,46 @@
       },
       "type": "object"
     },
+    "LogConfig": {
+      "description": "`[log]` section of `config.toml`: daemon log format and size-based rotation of\n`<data_dir>/daemon.log`.",
+      "properties": {
+        "format": {
+          "$ref": "#/$defs/LogFormat",
+          "default": "text",
+          "description": "`text` (default) or `json`. `HESPA_LOG_FORMAT` overrides it."
+        },
+        "keep": {
+          "default": 5,
+          "description": "Rotated files kept (`daemon.log.1` … `daemon.log.<keep>`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_size_mb": {
+          "default": 10,
+          "description": "Rotate `daemon.log` once it is larger than this many MiB (`0` = never rotate).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "LogFormat": {
+      "description": "Format of the daemon log.",
+      "oneOf": [
+        {
+          "const": "text",
+          "description": "Human-readable lines.",
+          "type": "string"
+        },
+        {
+          "const": "json",
+          "description": "One JSON object per line (for log shippers).",
+          "type": "string"
+        }
+      ]
+    },
     "LongReplyMode": {
       "description": "What a spoken reply contains when the text is longer than `max_chars`.",
       "oneOf": [
@@ -859,6 +899,57 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "RetentionConfig": {
+      "description": "`[retention]` section of `config.toml`. Every age is in days; `0` keeps that kind of\ndata forever.",
+      "properties": {
+        "archived_history_days": {
+          "default": 0,
+          "description": "Opt-in: archived, unpinned threads idle for this many days lose their chat history\n(events, search index, checkpoints, deliverable links); the thread itself stays with\na note. `0` (the default) never deletes conversation history.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "audit_days": {
+          "default": 180,
+          "description": "Audit trail entries older than this.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Run maintenance automatically once a day. `hespa maintenance run` works either way.",
+          "type": "boolean"
+        },
+        "finished_queue_days": {
+          "default": 14,
+          "description": "Delivered or failed entries of the message dispatch queue older than this.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "media_days": {
+          "default": 90,
+          "description": "Files received from channel bridges (`<data_dir>/media`) older than this that no\nremaining thread history shows (their thread was deleted or its history pruned).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "read_inbox_days": {
+          "default": 30,
+          "description": "Read Inbox items older than this are deleted (unread items are kept).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "vacuum": {
+          "default": true,
+          "description": "`PRAGMA optimize` and, on databases in incremental auto-vacuum mode, returning freed\npages to the file system after each run.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -1465,6 +1556,10 @@
       "$ref": "#/$defs/KnowledgeConfig",
       "description": "Shared knowledge settings (`[knowledge]`): an optional read-only external vault."
     },
+    "log": {
+      "$ref": "#/$defs/LogConfig",
+      "description": "Daemon log format and rotation (`[log]`)."
+    },
     "matrix": {
       "anyOf": [
         {
@@ -1522,6 +1617,10 @@
     "remote": {
       "$ref": "#/$defs/RemoteConfig",
       "description": "Remote access for phones and other browsers (`[remote]`)."
+    },
+    "retention": {
+      "$ref": "#/$defs/RetentionConfig",
+      "description": "Data retention and the daily database maintenance (`[retention]`)."
     },
     "routes": {
       "description": "Channel routes (`[[routes]]`): which bot answers which chat, and where Inbox items\nare pushed.",

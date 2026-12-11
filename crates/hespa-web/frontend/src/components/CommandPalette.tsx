@@ -42,6 +42,7 @@ import {
   Target,
   Trash2,
   Webhook,
+  Database,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { botEngineTag, formatModelOption, modelsForEngine } from "@/lib/format";
@@ -86,6 +87,7 @@ export function CommandPalette() {
     setShortcutsOpen,
     setConfigIssuesOpen,
     recheckConfig,
+    maintenance,
     setChannelsOpen,
     setIdentityOpen,
     remote,
@@ -391,6 +393,14 @@ export function CommandPalette() {
               >
                 <AlertTriangle className="h-4 w-4 text-muted-foreground" />
                 Config Problems
+              </Command.Item>
+              <Command.Item
+                onSelect={() => run(() => maintenance.setMaintenanceOpen(true))}
+                keywords={["maintenance", "retention", "prune", "cleanup", "vacuum", "database", "disk", "settings", "doctor"]}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <Database className="h-4 w-4 text-muted-foreground" />
+                Maintenance &amp; Retention
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setUpdatesOpen(true))}

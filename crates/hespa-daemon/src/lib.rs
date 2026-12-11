@@ -26,6 +26,7 @@ pub mod kanban;
 pub mod knowledge;
 pub mod library;
 pub mod loops;
+pub mod maintenance;
 pub mod manager;
 pub mod manifest;
 pub mod mcp;

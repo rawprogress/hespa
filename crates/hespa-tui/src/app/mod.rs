@@ -16,6 +16,7 @@ pub mod history;
 pub mod hub;
 pub mod identity;
 pub mod kanban_ship;
+pub mod maintenance;
 pub mod memory_view;
 pub mod message_actions;
 pub(crate) use events::steer_outcome_toast;
@@ -314,6 +315,10 @@ pub struct AppState {
     pub hooks_count: usize,
     /// Configuration problems the daemon reported (`HelloAck` / `ConfigIssues`).
     pub config_issues: Vec<ConfigIssue>,
+    /// Data retention / maintenance state (`/maintenance`, reply to `GetMaintenanceStatus`).
+    pub maintenance: Option<hespa_proto::MaintenanceStatus>,
+    /// A maintenance run requested from this TUI is in flight.
+    pub maintenance_busy: bool,
     pub last_hook_test: Option<(String, bool, String)>,
     pub btw_overlay: Option<BtwOverlay>,
     pub pending_export_filename: Option<String>,
@@ -611,6 +616,8 @@ impl AppState {
             hooks: Vec::new(),
             hooks_count: 0,
             config_issues: Vec::new(),
+            maintenance: None,
+            maintenance_busy: false,
             last_hook_test: None,
             btw_overlay: None,
             pending_export_filename: None,

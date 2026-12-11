@@ -1138,6 +1138,39 @@ pub(super) async fn dispatch_frame(
                 issues: crate::config_validate::current_issues(),
             }))
         }
+        ClientFrame::GetMaintenanceStatus => manager
+            .maintenance_status(None)
+            .await
+            .map(|status| Some(ServerFrame::MaintenanceStatus { status }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::RunMaintenance { dry_run, vacuum } => {
+            // A run takes seconds: answer in the background so later frames on this
+            // connection are not held up.
+            let manager = Arc::clone(manager);
+            let out_tx = out_tx.clone();
+            tokio::spawn(async move {
+                let opts = crate::maintenance::RunOptions {
+                    trigger: hespa_proto::MaintenanceTrigger::Manual,
+                    dry_run,
+                    full_vacuum: vacuum,
+                };
+                let frame = match manager.run_maintenance(opts).await {
+                    Ok(report) => match manager.maintenance_status(Some(report)).await {
+                        Ok(status) => ServerFrame::MaintenanceStatus { status },
+                        Err(err) => ServerFrame::Error {
+                            code: "maintenance_failed".to_owned(),
+                            message: err.to_string(),
+                        },
+                    },
+                    Err(err) => ServerFrame::Error {
+                        code: "maintenance_failed".to_owned(),
+                        message: err.to_string(),
+                    },
+                };
+                let _ = out_tx.send(frame).await;
+            });
+            Ok(None)
+        }
         ClientFrame::ListHooks => manager
             .list_hooks()
             .map(|hooks| Some(ServerFrame::HooksList { hooks }))

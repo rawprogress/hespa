@@ -634,6 +634,11 @@ pub enum Modal {
     ConfigIssues {
         selected: usize,
     },
+    /// Data retention and database maintenance (`/maintenance`).
+    Maintenance {
+        /// `V` was pressed once: the next `V` runs a full `VACUUM`.
+        confirm_vacuum: bool,
+    },
     /// Mission Control: everything running right now, with stop / interrupt.
     Mission {
         selected: usize,
@@ -801,6 +806,7 @@ impl Modal {
                 | Self::NeedsYou { .. }
                 | Self::Mission { .. }
                 | Self::ConfigIssues { .. }
+                | Self::Maintenance { .. }
                 | Self::Audit { .. }
                 | Self::Hosts { .. }
                 | Self::Library { .. }
@@ -887,6 +893,7 @@ impl Modal {
             Self::NeedsYou { .. } => Some("Needs You"),
             Self::Mission { .. } => Some("Mission Control"),
             Self::ConfigIssues { .. } => Some("Config problems"),
+            Self::Maintenance { .. } => Some("Maintenance"),
             Self::Audit { .. } => Some("Audit Trail"),
             Self::Hosts { .. } => Some("Remote Hosts"),
             Self::Library { .. } => Some("Skill & MCP Library"),

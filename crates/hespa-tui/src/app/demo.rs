@@ -1699,6 +1699,9 @@ impl AppState {
         ];
         self.hooks_count = self.hooks.len();
         self.config_issues = super::config_issues::demo_config_issues();
+        self.maintenance = Some(super::maintenance::demo_maintenance_status(
+            chrono::Utc::now(),
+        ));
 
         // Multi-Media AI Playbooks demo entries (domain-agnostic Rust systems sample)
         self.playbook_capabilities = Some(hespa_proto::PlaybookCapabilities {

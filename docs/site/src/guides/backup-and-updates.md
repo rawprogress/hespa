@@ -10,6 +10,8 @@ hespa backup ./hespa-snapshot.tar.gz     # or a directory
 
 A snapshot contains `hespa.db`, `memory.db`, `config.toml`, `shared/`, `playbooks/` and `tool-images/`. The databases are copied with SQLite `VACUUM INTO`, so the copy is consistent: through the running daemon when there is one, otherwise directly while holding the data-directory lock.
 
+Read Inbox items, finished dispatch-queue rows and old audit entries are pruned by the daily maintenance run (conversation history only if you opt in); see [Maintenance and data retention](../concepts/daemon.md#maintenance-and-data-retention) to keep them longer (or forever).
+
 **Not included:** bot workspaces (by default under `~/hespa/bots/<bot>/`) and your repositories. Back them up with Git or your usual backup tool.
 
 ### Scheduled backups

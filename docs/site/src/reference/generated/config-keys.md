@@ -140,6 +140,16 @@ Shared knowledge settings (`[knowledge]`): an optional read-only external vault.
 | `vault_path` | string |  | Folder of Markdown notes (for example an Obsidian vault) that bots, the TUI, the Web PWA and the CLI can search and read next to `shared/KNOWLEDGE/`. Read recursively and never written. `~` expands to the home directory. |
 | `vault_untrusted_access` | boolean |  | Let sessions that ingested untrusted content (webhooks, feeds, calendars, …) search, list and read vault notes. Default `false`: they only see the curated `shared/KNOWLEDGE/` documents. |
 
+### `[log]`
+
+Daemon log format and rotation (`[log]`).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `format` | `"text"`, `"json"` | `"text"` | `text` (default) or `json`. `HESPA_LOG_FORMAT` overrides it. `"text"`: Human-readable lines. `"json"`: One JSON object per line (for log shippers). |
+| `keep` | integer | `5` | Rotated files kept (`daemon.log.1` … `daemon.log.<keep>`). |
+| `max_size_mb` | integer | `10` | Rotate `daemon.log` once it is larger than this many MiB (`0` = never rotate). |
+
 ### `[matrix]`
 
 Matrix bridge (`[matrix]`): plain Client-Server API over HTTPS (`/sync` long-poll). End-to-end encrypted rooms are not supported: the bridge only reads and sends unencrypted events. Works with mautrix bridges (WhatsApp, Signal, …) through unencrypted portal rooms.
@@ -247,6 +257,20 @@ Remote access for phones and other browsers (`[remote]`).
 |---|---|---|---|
 | `public_url` | string |  | Base URL other devices use to reach the daemon, e.g. `https://workstation.tailnet-name.ts.net` behind `tailscale serve`. Used for pairing QR codes and notification links/actions. When unset the daemon picks the best reachable URL itself (Tailscale MagicDNS name, then LAN address, then loopback). |
 | `session_days` | integer |  | Days a Web PWA device session stays valid without being used (sliding expiry). |
+
+### `[retention]`
+
+Data retention and the daily database maintenance (`[retention]`).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `archived_history_days` | integer | `0` | Opt-in: archived, unpinned threads idle for this many days lose their chat history (events, search index, checkpoints, deliverable links); the thread itself stays with a note. `0` (the default) never deletes conversation history. |
+| `audit_days` | integer | `180` | Audit trail entries older than this. |
+| `enabled` | boolean | `true` | Run maintenance automatically once a day. `hespa maintenance run` works either way. |
+| `finished_queue_days` | integer | `14` | Delivered or failed entries of the message dispatch queue older than this. |
+| `media_days` | integer | `90` | Files received from channel bridges (`<data_dir>/media`) older than this that no remaining thread history shows (their thread was deleted or its history pruned). |
+| `read_inbox_days` | integer | `30` | Read Inbox items older than this are deleted (unread items are kept). |
+| `vacuum` | boolean | `true` | `PRAGMA optimize` and, on databases in incremental auto-vacuum mode, returning freed pages to the file system after each run. |
 
 ### `[[routes]]`
 

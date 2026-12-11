@@ -222,6 +222,37 @@ pub fn resolve_config_path() -> Result<PathBuf> {
     )
 }
 
+/// Daemon log format: `HESPA_LOG_FORMAT` (`text` / `json`), else `[log] format` of the
+/// config file, else text. Read before the config is loaded so the logger exists first.
+pub fn daemon_log_format() -> hespa_proto::LogFormat {
+    if let Some(format) = std::env::var("HESPA_LOG_FORMAT")
+        .ok()
+        .as_deref()
+        .and_then(hespa_proto::LogFormat::parse)
+    {
+        return format;
+    }
+    resolve_config_path()
+        .ok()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .map(|raw| log_format_from_toml(&raw))
+        .unwrap_or_default()
+}
+
+/// `[log] format` of a config file's text (text when missing or unreadable).
+fn log_format_from_toml(raw: &str) -> hespa_proto::LogFormat {
+    raw.parse::<toml::Table>()
+        .ok()
+        .and_then(|table| {
+            table
+                .get("log")?
+                .get("format")?
+                .as_str()
+                .and_then(hespa_proto::LogFormat::parse)
+        })
+        .unwrap_or_default()
+}
+
 fn resolve_config_path_with(
     hespa_config_env: Option<&str>,
     xdg_config_home_env: Option<&str>,
@@ -525,6 +556,20 @@ pub fn print_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_format_is_read_from_the_log_section() {
+        use hespa_proto::LogFormat;
+        assert_eq!(
+            log_format_from_toml("[log]\nformat = \"json\"\n"),
+            LogFormat::Json
+        );
+        assert_eq!(
+            log_format_from_toml("[log]\nmax_size_mb = 5\n"),
+            LogFormat::Text
+        );
+        assert_eq!(log_format_from_toml("not toml ["), LogFormat::Text);
+    }
 
     #[test]
     fn load_or_create_config_roundtrip() -> Result<()> {

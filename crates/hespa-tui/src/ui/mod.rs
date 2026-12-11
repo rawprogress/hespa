@@ -19,6 +19,7 @@ mod modals_devices;
 mod modals_evo;
 mod modals_hub;
 mod modals_identity;
+mod modals_maintenance;
 mod modals_pager;
 mod modals_playbooks;
 mod modals_prompts;

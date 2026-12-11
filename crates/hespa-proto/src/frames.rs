@@ -599,6 +599,21 @@ pub enum ClientFrame {
     /// Re-checks `config.toml` and returns every known configuration problem
     /// (answered with `ConfigIssues`).
     ListConfigIssues,
+    /// Data retention and database maintenance state (answered with `MaintenanceStatus`).
+    GetMaintenanceStatus,
+    /// Runs database maintenance now (answered with `MaintenanceStatus` carrying the
+    /// run's `report` once it finished).
+    RunMaintenance {
+        /// Only count what would be deleted.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        dry_run: bool,
+        /// Also rewrite the whole database file (`VACUUM`) and switch it to incremental
+        /// auto-vacuum. Blocks other database access while it runs.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        vacuum: bool,
+    },
     // Event-Hooks & Outbound Webhooks
     ListHooks,
     UpsertHook {
@@ -1368,6 +1383,10 @@ pub enum ServerFrame {
     /// Configuration problems (`config.toml`, `.hespa.toml`, stored bot / job / hook settings).
     ConfigIssues {
         issues: Vec<ConfigIssue>,
+    },
+    /// Data retention and database maintenance state.
+    MaintenanceStatus {
+        status: MaintenanceStatus,
     },
     HookTested {
         id: String,

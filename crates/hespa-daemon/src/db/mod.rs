@@ -16,6 +16,7 @@ mod jobs;
 mod kanban;
 mod migrations;
 mod plans;
+mod retention;
 mod rooms;
 mod sessions;
 pub use sessions::{AroundWindow, TailWindow};
@@ -41,6 +42,7 @@ pub use autopilot::ParkedJobRunRow;
 pub use bots::persona_filename;
 pub(crate) use jobs::normalize_schedule_spec;
 pub use kanban::{CreateKanbanSpec, UpdateKanbanPatch};
+pub use retention::{DbPageStats, SessionPrune};
 pub(crate) use user_core::all_persona_filenames;
 pub use user_core::{USER_CORE_END, USER_CORE_START};
 
@@ -185,6 +187,19 @@ impl Store {
             conn.execute_batch("PRAGMA checkpoint_fullfsync = ON;")?;
         }
 
+        // New databases use incremental auto-vacuum so maintenance can return freed pages
+        // to the file system in small steps. The WAL switch above already wrote the file
+        // header, so the mode takes effect with a (still instant) VACUUM of the empty file.
+        let fresh: i64 = conn.query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version) = 0
+                AND NOT EXISTS (SELECT 1 FROM sqlite_master)",
+            [],
+            |row| row.get(0),
+        )?;
+        if fresh != 0 {
+            conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")?;
+        }
+
         migrations::migrate(&conn, &db_path)?;
 
         // Boot recovery of crashed 'running' turns, session statuses, and orphaned
@@ -228,6 +243,12 @@ impl Store {
                 other => return other,
             }
         }
+    }
+
+    /// Test-only raw connection access for setting up fixtures from other modules.
+    #[cfg(test)]
+    pub(crate) fn test_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.lock_conn()
     }
 
     pub fn data_dir(&self) -> &Path {

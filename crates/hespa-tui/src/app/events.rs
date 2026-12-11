@@ -873,6 +873,23 @@ impl AppState {
                     *selected = (*selected).min(self.config_issues.len().saturating_sub(1));
                 }
             }
+            ServerFrame::MaintenanceStatus { status } => {
+                if let Some(report) = &status.report {
+                    self.maintenance_busy = false;
+                    let prefix = if report.dry_run {
+                        "Maintenance dry run"
+                    } else {
+                        "Maintenance"
+                    };
+                    let errors = if report.errors.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({} step(s) failed)", report.errors.len())
+                    };
+                    self.status_banner = Some(format!("{prefix}: {}{errors}", report.summary()));
+                }
+                self.maintenance = Some(status);
+            }
             ServerFrame::HooksList { hooks } => {
                 self.hooks_count = hooks.len();
                 self.hooks = hooks;

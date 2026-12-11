@@ -547,6 +547,8 @@ pub struct SessionManager {
     pub(crate) ship_runtime: Arc<crate::ship::ShipRuntime>,
     /// Memory maintenance state (`crate::memory_ops`).
     pub(crate) memory_runtime: Arc<crate::memory_ops::MemoryRuntime>,
+    /// Retention, daily maintenance and log rotation (`crate::maintenance`).
+    pub(crate) maintenance: Arc<crate::maintenance::MaintenanceRuntime>,
     /// `@bot@host` routing, peer tokens and bridge claims (`crate::hub`).
     hub: crate::hub::HubState,
 }
@@ -626,7 +628,73 @@ pub fn health_json(mgr: &SessionManager) -> Value {
         "daemon_version": env!("CARGO_PKG_VERSION"),
         "claude_version": mgr.claude_version(),
         "host_name": mgr.host_name(),
+        "uptime_secs": mgr.uptime_secs(),
     })
+}
+
+/// [`health_json`] plus details for authorized callers: database schema and size, running
+/// turns, queued messages, channel bridge states and the last maintenance run. Carries no
+/// secrets, paths, chat ids or message content.
+pub async fn health_json_detailed(mgr: &SessionManager) -> Value {
+    let mut health = health_json(mgr);
+    let running_turns = mgr.warm.lock().await.values().filter(|p| p.running).count();
+    let store = Arc::clone(&mgr.store);
+    let db = tokio::task::spawn_blocking(move || {
+        let stats = store.db_page_stats().ok();
+        let wal_bytes = std::fs::metadata(store.data_dir().join("hespa.db-wal"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        (
+            store.schema_version().ok(),
+            stats,
+            wal_bytes,
+            store.pending_inbox_count().ok(),
+            store.last_maintenance_run().ok().flatten(),
+        )
+    })
+    .await
+    .ok();
+    let channels: Vec<Value> = mgr
+        .channel_statuses()
+        .into_iter()
+        .filter(|c| c.state != hespa_proto::ChannelState::NotConfigured)
+        .map(|c| {
+            serde_json::json!({
+                "channel": c.channel,
+                "state": c.state,
+                "outbound_pending": c.outbound_pending,
+            })
+        })
+        .collect();
+    if let Some(obj) = health.as_object_mut() {
+        obj.insert("running_turns".to_owned(), running_turns.into());
+        obj.insert("channels".to_owned(), Value::Array(channels));
+        obj.insert(
+            "maintenance_running".to_owned(),
+            mgr.maintenance.is_running().into(),
+        );
+        if let Some((schema, stats, wal_bytes, queued, last_run)) = db {
+            obj.insert("queued_messages".to_owned(), serde_json::json!(queued));
+            obj.insert(
+                "db".to_owned(),
+                serde_json::json!({
+                    "schema_version": schema,
+                    "size_bytes": stats.map(|s| s.file_bytes()),
+                    "free_bytes": stats.map(|s| s.free_bytes()),
+                    "wal_bytes": wal_bytes,
+                }),
+            );
+            obj.insert(
+                "last_maintenance".to_owned(),
+                serde_json::json!(last_run.map(|r| serde_json::json!({
+                    "finished_at": r.finished_at,
+                    "reclaimed_bytes": r.reclaimed_bytes(),
+                    "errors": r.errors.len(),
+                }))),
+            );
+        }
+    }
+    health
 }
 
 /// Parses `@botname` mentions from a War-Room user message.

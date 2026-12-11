@@ -1,9 +1,7 @@
 //! Live Audit Trail (`/audit`) and Quota & Cost Analytics.
 
-use std::collections::HashMap;
-
 use chrono::Utc;
-use hespa_proto::{AuditEntry, BotCostSummary, EventPayload, QuotaStats};
+use hespa_proto::{AuditEntry, BotCostSummary, QuotaStats};
 use rusqlite::params;
 use uuid::Uuid;
 
@@ -143,87 +141,38 @@ impl Store {
     // Quota & Cost Analytics
     // =========================================================================
 
-    /// Aggregates persisted `TurnComplete` usage across all bots to compute
-    /// total cost, prompt-cache hit ratio, and per-bot cost breakdown.
+    /// Aggregates the `usage_daily` totals (maintained on every `TurnComplete` event) to
+    /// compute total cost, prompt-cache hit ratio, and the per-bot cost breakdown. Costs
+    /// of deleted threads and pruned history stay counted; deleted bots drop out.
     pub fn compute_quota_stats(
         &self,
         throttle_pct: f64,
         last_utilization: Option<f64>,
     ) -> Result<QuotaStats, DbError> {
-        let conn = self.lock_conn();
-
-        let mut bot_names: HashMap<Uuid, String> = HashMap::new();
-        {
-            let mut stmt = conn.prepare("SELECT id, name FROM bots")?;
-            let rows = stmt.query_map([], |row| {
-                let id_str: String = row.get(0)?;
-                let name: String = row.get(1)?;
-                Ok((id_str, name))
-            })?;
-            for row in rows {
-                let (id_str, name) = row?;
-                if let Ok(id) = Uuid::parse_str(&id_str) {
-                    bot_names.insert(id, name);
-                }
-            }
-        }
-
-        let mut per_bot: HashMap<Uuid, BotCostSummary> = HashMap::new();
         let mut total_cost_usd = 0.0_f64;
         let mut total_cache_read = 0_u64;
         let mut total_input_denom = 0_u64;
+        let mut bot_costs = Vec::new();
 
-        {
-            let mut stmt = conn.prepare(
-                "SELECT s.bot_id, e.payload_json
-                 FROM events e
-                 INNER JOIN sessions s ON s.id = e.session_id
-                 WHERE e.event_kind = 'turn_complete'",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                let bot_id_str: String = row.get(0)?;
-                let payload_json: String = row.get(1)?;
-                Ok((bot_id_str, payload_json))
-            })?;
-
-            for row in rows {
-                let (bot_id_str, payload_json) = row?;
-                let Ok(bot_id) = Uuid::parse_str(&bot_id_str) else {
-                    continue;
-                };
-                let Ok(EventPayload::TurnComplete { usage, .. }) =
-                    serde_json::from_str::<EventPayload>(&payload_json)
-                else {
-                    continue;
-                };
-
-                total_cost_usd += usage.cost_usd;
-                total_cache_read = total_cache_read.saturating_add(usage.cache_read_tokens);
-                total_input_denom = total_input_denom
-                    .saturating_add(usage.input_tokens)
-                    .saturating_add(usage.cache_read_tokens)
-                    .saturating_add(usage.cache_creation_tokens);
-
-                let entry = per_bot.entry(bot_id).or_insert_with(|| BotCostSummary {
-                    bot_id,
-                    bot_name: bot_names
-                        .get(&bot_id)
-                        .cloned()
-                        .unwrap_or_else(|| bot_id.to_string()),
-                    turns: 0,
-                    cost_usd: 0.0,
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    cache_read_tokens: 0,
-                });
-                entry.turns = entry.turns.saturating_add(1);
-                entry.cost_usd += usage.cost_usd;
-                entry.input_tokens = entry.input_tokens.saturating_add(usage.input_tokens);
-                entry.output_tokens = entry.output_tokens.saturating_add(usage.output_tokens);
-                entry.cache_read_tokens = entry
-                    .cache_read_tokens
-                    .saturating_add(usage.cache_read_tokens);
-            }
+        for row in self.usage_totals_by_bot()? {
+            let Ok(bot_id) = Uuid::parse_str(&row.bot_id) else {
+                continue;
+            };
+            total_cost_usd += row.cost_usd;
+            total_cache_read = total_cache_read.saturating_add(row.cache_read_tokens);
+            total_input_denom = total_input_denom
+                .saturating_add(row.input_tokens)
+                .saturating_add(row.cache_read_tokens)
+                .saturating_add(row.cache_creation_tokens);
+            bot_costs.push(BotCostSummary {
+                bot_id,
+                bot_name: row.bot_name,
+                turns: row.turns,
+                cost_usd: row.cost_usd,
+                input_tokens: row.input_tokens,
+                output_tokens: row.output_tokens,
+                cache_read_tokens: row.cache_read_tokens,
+            });
         }
 
         let cache_hit_ratio = if total_input_denom > 0 {
@@ -232,7 +181,6 @@ impl Store {
             0.0
         };
 
-        let mut bot_costs: Vec<BotCostSummary> = per_bot.into_values().collect();
         bot_costs.sort_by(|a, b| {
             b.cost_usd
                 .total_cmp(&a.cost_usd)

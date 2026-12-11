@@ -205,6 +205,22 @@ error):
 `rate_limit` session events carry the reported windows in `info.windows` (and Codex's
 plan in `info.plan`) next to the older single-window fields.
 
+### Maintenance
+
+`get_maintenance_status` answers with `maintenance_status` (retention settings, last run,
+next scheduled run, database size). `run_maintenance` runs it now and answers with
+`maintenance_status` once the run finished; its `report` holds the result (a dry run
+included). Other frames on the connection are answered meanwhile.
+
+```json
+{ "type": "run_maintenance", "dry_run": true, "vacuum": false }
+{ "type": "maintenance_status", "status": { "running": false,
+  "report": { "dry_run": true, "events_deleted": 1284, "db_bytes_freed": 3400000, "…": "…" },
+  "last_run": { "…": "…" }, "next_run_at": "2026-12-12T03:10:00Z",
+  "db_size_bytes": 50331648, "db_free_bytes": 0, "incremental_vacuum": true,
+  "config": { "enabled": true, "archived_history_days": 0, "…": "…" } } }
+```
+
 ## Compatibility rules
 
 - New fields are added with defaults, so older clients and daemons ignore them.
@@ -221,4 +237,4 @@ plan in `info.plan`) next to the older single-window fields.
 | `/v1/models`, `/v1/chat/completions`, `/v1/runs` | [OpenAI-compatible API](../guides/openai-api.md) |
 | `/hooks/github`, `/hooks/<job-id>` | [Webhooks](../guides/hooks-and-webhooks.md) |
 | `/deliverables/<id>` | Authenticated download of files bots produced |
-| `/health` | Liveness check |
+| `/health` | Liveness check: `status`, `daemon_version`, `uptime_secs`. Callers that pass the daemon's HTTP auth (the auth token, a signed-in device, or loopback when no token is required) also get `db` (schema version, size, free and WAL bytes), `running_turns`, `queued_messages`, `channels` (state and outbound queue per configured bridge), `maintenance_running` and `last_maintenance`. No secrets, paths or chat ids |

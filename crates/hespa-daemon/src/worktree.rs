@@ -883,6 +883,51 @@ pub async fn restore_checkpoint(
     }
 }
 
+/// Ref namespace for per-checkpoint refs (`refs/hespa/checkpoints/<checkpoint id>`).
+pub const CHECKPOINT_REF_PREFIX: &str = "refs/hespa/checkpoints/";
+
+/// Deletes the checkpoint refs of `checkpoint_ids` in `workspace` after their checkpoints
+/// were pruned by data retention, so `git gc` may collect the objects. Best effort: a
+/// missing workspace, a non-Git directory or refs that never existed are fine.
+pub async fn release_checkpoint_refs(workspace: &Path, checkpoint_ids: &[Uuid]) {
+    if checkpoint_ids.is_empty() || !workspace.is_dir() {
+        return;
+    }
+    let Ok(listed) = run_git(
+        workspace,
+        &["for-each-ref", "--format=%(refname)", CHECKPOINT_REF_PREFIX],
+    )
+    .await
+    else {
+        return;
+    };
+    if !listed.status.success() {
+        return;
+    }
+    // Matches the last path segment, so both `<prefix><checkpoint>` and
+    // `<prefix><session>/<checkpoint>` refs are released.
+    let wanted: std::collections::HashSet<String> =
+        checkpoint_ids.iter().map(Uuid::to_string).collect();
+    for ref_name in String::from_utf8_lossy(&listed.stdout).lines() {
+        let ref_name = ref_name.trim();
+        let id = ref_name.rsplit('/').next().unwrap_or_default();
+        if !ref_name.starts_with(CHECKPOINT_REF_PREFIX) || !wanted.contains(id) {
+            continue;
+        }
+        match run_git(workspace, &["update-ref", "-d", ref_name]).await {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => tracing::debug!(
+                %ref_name,
+                detail = %git_error_detail(&out),
+                "failed deleting a pruned checkpoint ref"
+            ),
+            Err(err) => {
+                tracing::debug!(%ref_name, error = %err, "failed deleting a pruned checkpoint ref")
+            }
+        }
+    }
+}
+
 /// Ref namespace pinning pre-rewind snapshots so `git gc` never prunes them.
 const REWIND_BACKUP_REF_PREFIX: &str = "refs/hespa/rewind-backups/";
 /// Number of pre-rewind snapshots kept per repository.

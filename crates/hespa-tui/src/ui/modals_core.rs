@@ -49,6 +49,9 @@ pub(super) fn draw_full_canvas_view(frame: &mut Frame<'_>, area: Rect, state: &A
         Modal::ConfigIssues { selected } => {
             super::modals_config::draw_config_issues(frame, area, state, *selected);
         }
+        Modal::Maintenance { confirm_vacuum } => {
+            super::modals_maintenance::draw_maintenance(frame, area, state, *confirm_vacuum);
+        }
         Modal::DiffView { .. }
         | Modal::Memory { .. }
         | Modal::Rooms { .. }

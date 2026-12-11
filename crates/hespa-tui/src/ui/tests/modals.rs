@@ -1147,3 +1147,24 @@ fn identities_modal_lists_demo_links_and_hints() {
     let empty = render_to_string(110, 30, &state);
     assert!(empty.contains("No linked identities yet."));
 }
+
+#[test]
+fn renders_the_maintenance_view_with_demo_data() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    state.modal = Modal::Maintenance {
+        confirm_vacuum: false,
+    };
+    let out = render_to_string(120, 40, &state);
+    assert!(out.contains("MAINTENANCE & RETENTION"), "{out}");
+    assert!(out.contains("hespa.db 48.0 MiB"), "{out}");
+    assert!(out.contains("(scheduled)"), "{out}");
+    assert!(out.contains("deleted 940 search rows"), "{out}");
+    assert!(out.contains("history kept (opt-in"), "{out}");
+    assert!(out.contains("Archived threads"), "{out}");
+    assert!(out.contains("R run now"), "{out}");
+    state.modal = Modal::Maintenance {
+        confirm_vacuum: true,
+    };
+    let confirm = render_to_string(120, 40, &state);
+    assert!(confirm.contains("V again"), "{confirm}");
+}

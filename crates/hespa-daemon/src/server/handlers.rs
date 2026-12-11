@@ -1,9 +1,19 @@
 use super::*;
 
+/// `GET /health`: liveness (status, version, uptime) for everyone; callers that pass the
+/// daemon's HTTP auth check (loopback without a token requirement, the auth token or a
+/// signed-in device) also get database, turn, queue, channel and maintenance details.
 pub(super) async fn health_handler(
     State(manager): State<Arc<SessionManager>>,
+    MaybePeerAddr(peer): MaybePeerAddr,
+    RawQuery(raw_query): RawQuery,
+    req_headers: HeaderMap,
 ) -> impl IntoResponse {
-    Json(health_json(&manager))
+    if check_daemon_http_security(&manager, peer, &req_headers, raw_query.as_deref()).is_ok() {
+        Json(health_json_detailed(&manager).await)
+    } else {
+        Json(health_json(&manager))
+    }
 }
 
 pub(super) async fn deliverable_handler(
