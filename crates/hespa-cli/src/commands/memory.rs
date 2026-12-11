@@ -139,8 +139,15 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
                         } else {
                             "~"
                         };
+                        let source = f.source_session_id.map_or_else(String::new, |sid| {
+                            let short = &sid.to_string()[..8];
+                            match f.source_seq {
+                                Some(seq) => format!(", source {short}#{seq}"),
+                                None => format!(", source {short}"),
+                            }
+                        });
                         println!(
-                            "{mark} {}  {} · {} → {}  (from {}, accesses={})",
+                            "{mark} {}  {} · {} → {}  (from {}, accesses={}{source})",
                             &f.id.to_string()[..8],
                             f.subject,
                             f.predicate,

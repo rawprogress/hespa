@@ -1,9 +1,10 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Brain,
   CheckCircle2,
   Download,
   History,
+  MessageSquareText,
   ListChecks,
   Plus,
   RefreshCw,
@@ -46,7 +47,48 @@ export function MemoryView() {
     sendFrame,
     showToast,
     loadedLists,
+    sessionsByBot,
+    jumpToSeq,
   } = useHespa();
+
+  /** Thread lookup for the "source" link of a fact (the session it was learned in). */
+  const sessionIndex = useMemo(() => {
+    const out = new Map<string, { botId: string; title: string }>();
+    for (const [botId, sessions] of Object.entries(sessionsByBot)) {
+      for (const s of sessions) out.set(s.id, { botId, title: s.title });
+    }
+    return out;
+  }, [sessionsByBot]);
+
+  const renderSource = (fact: MemoryFact) => {
+    const sid = fact.source_session_id;
+    if (!sid) return null;
+    const session = sessionIndex.get(sid);
+    if (!session) {
+      return (
+        <span
+          className="font-mono text-[11px] text-muted-foreground/70"
+          title="The thread this fact came from no longer exists"
+        >
+          · from a deleted thread
+        </span>
+      );
+    }
+    const seq = fact.source_seq ?? null;
+    const label = `${session.title || "thread"}${seq != null ? ` · #${seq}` : ""}`;
+    return (
+      <button
+        type="button"
+        className="inline-flex max-w-[16rem] items-center gap-1 truncate font-mono text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline cursor-pointer"
+        title="Open the message this fact was learned from"
+        data-testid="memory-fact-source"
+        onClick={() => jumpToSeq(session.botId, sid, seq ?? 0)}
+      >
+        <MessageSquareText className="h-3 w-3 shrink-0" />
+        <span className="truncate">from {label}</span>
+      </button>
+    );
+  };
 
   const [query, setQuery] = useState("");
   const [asOf, setAsOf] = useState("");
@@ -150,10 +192,13 @@ export function MemoryView() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-            valid from {formatDateTime(fact.valid_from)}
-            {fact.valid_until ? ` · until ${formatDateTime(fact.valid_until)}` : ""}
-            {` · ${fact.access_count} recalls`}
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+            <span>
+              valid from {formatDateTime(fact.valid_from)}
+              {fact.valid_until ? ` · until ${formatDateTime(fact.valid_until)}` : ""}
+              {` · ${fact.access_count} recalls`}
+            </span>
+            {renderSource(fact)}
           </span>
           <div className="flex items-center gap-1.5">
             {fact.epistemic !== "confirmed" && !invalidated && (
@@ -308,7 +353,7 @@ export function MemoryView() {
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="ACT-R hybrid recall query…"
+              placeholder="Search remembered facts…"
               aria-label="Recall query"
               className="pl-8"
             />
@@ -319,7 +364,7 @@ export function MemoryView() {
               type="datetime-local"
               value={asOf}
               onChange={(e) => setAsOf(e.target.value)}
-              title="Optional bi-temporal point-in-time (as-of)"
+              title="Optional: show facts as they were known at this time"
               className="min-w-0 flex-1 font-mono text-xs sm:w-auto sm:flex-none"
             />
           </label>
@@ -380,7 +425,10 @@ export function MemoryView() {
                         {REVIEW_LABEL[item.reason]}
                       </Badge>
                     </div>
-                    <div className="text-xs text-muted-foreground">{item.detail}</div>
+                    <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+                      <span>{item.detail}</span>
+                      {renderSource(item.fact)}
+                    </div>
                     <div className="flex flex-wrap justify-end gap-1.5">
                       <Button
                         variant="success"

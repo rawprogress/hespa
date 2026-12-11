@@ -1214,7 +1214,7 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("/goal /loop", "Ralph goals & loops", t),
         help_row("/btw /bg", "Side Q · bg thread", t),
         help_row("/kanban /hooks /room", "Board · hooks · war-rooms", t),
-        help_row("/playbooks /evolve", "AI Playbooks · RSI (experimental)", t),
+        help_row("/playbooks /evolve", "Playbooks · self-improve (exp.)", t),
         help_row("/epic /save", "Epic DAG · export", t),
         help_row("/epic report|settings", "Epic digest · ship settings", t),
         help_row("@file @folder @diff", "Inline context refs", t),

@@ -271,6 +271,19 @@ pub(super) fn draw_memory_modal(
                             Style::default().fg(t.danger).bg(row_bg),
                         ));
                     }
+                    if is_sel && let Some(sid) = fact.source_session_id {
+                        let label = state.find_session(sid).map_or_else(
+                            || "deleted thread".to_owned(),
+                            |s| match fact.source_seq {
+                                Some(seq) => format!("{} #{seq}", truncate(&s.title, 24)),
+                                None => truncate(&s.title, 24),
+                            },
+                        );
+                        spans.push(Span::styled(
+                            format!("  from {label} (o)"),
+                            Style::default().fg(t.text_muted).bg(row_bg),
+                        ));
+                    }
                     lines.push(Line::from(spans).style(Style::default().bg(row_bg)));
                 }
             }
@@ -387,7 +400,7 @@ pub(super) fn draw_memory_modal(
                 MemoryModalMode::Filter => "Type to recall   ↑/↓ select   Enter done   Esc back",
                 MemoryModalMode::History { .. } => "↑/↓ scroll history   Esc close history drawer",
                 _ => {
-                    "c confirm  x invalidate  D delete  t auto-confirm  R review  e/E export  h history  a add  i all  / recall"
+                    "c confirm  x invalidate  D delete  o source  t auto-confirm  R review  e/E export  h history  a add  i all  / recall"
                 }
             };
             frame.render_widget(Paragraph::new(modal_hint(hint, t)), layout[2]);

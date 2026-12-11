@@ -201,11 +201,30 @@ pub fn deprecation_warnings(cfg: &HespaConfig) -> Vec<String> {
     let mut out = Vec::new();
     if cfg.quota_throttle_pct.is_some() {
         out.push(
-            "quota_throttle_pct is deprecated and ignored: jobs are no longer skipped because              of engine usage; remove the key"
+            "quota_throttle_pct is deprecated and ignored: jobs are no longer skipped because \
+             of engine usage; remove the key"
                 .to_owned(),
         );
     }
+    if let Some(theme) = removed_theme(&cfg.theme) {
+        out.push(format!(
+            "theme = \"{theme}\" was removed; the TUI uses the neutral dark theme instead \
+             (choose neutral, obsidian, slate, light or a path to a TOML theme)"
+        ));
+    }
     out
+}
+
+/// Built-in themes (and their aliases) that were removed in favour of the neutral set.
+/// A config still naming one falls back to the dark default.
+const REMOVED_THEMES: &[&str] = &["forest", "sage", "sand", "paper"];
+
+fn removed_theme(theme: &str) -> Option<&str> {
+    let trimmed = theme.trim();
+    REMOVED_THEMES
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(trimmed))
+        .then_some(trimmed)
 }
 
 /// Checks `config.toml` at daemon start: logs every issue (with `file:line` and a

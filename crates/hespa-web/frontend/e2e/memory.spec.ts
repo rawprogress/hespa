@@ -25,7 +25,7 @@ test("memory: remember, stemmed recall, review, export and permanent delete", as
   await expect(list.getByText("eu-central-1")).toBeVisible();
 
   // Recall is stemmed and case-folded: "Deployments" finds "deploy".
-  await page.getByPlaceholder("ACT-R hybrid recall query…").fill("Deployments");
+  await page.getByPlaceholder("Search remembered facts…").fill("Deployments");
   await page.getByRole("button", { name: "Recall", exact: true }).click();
   await expect(page.getByRole("button", { name: "Clear" })).toBeVisible();
   await expect(page.getByText("No matching facts recalled")).toBeHidden();

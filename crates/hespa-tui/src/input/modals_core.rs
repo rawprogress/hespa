@@ -4,6 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hespa_proto::{ClientFrame, EngineKind, PermissionMode, ReasoningEffort, SandboxMode};
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 use super::actions::{
     apply_bot_effort, apply_bot_mode, apply_bot_model, create_demo_bot_from_spec,
@@ -1086,8 +1087,19 @@ pub(super) async fn open_search_hit(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) {
-    let target_sid = hit.session_id;
-    let target_bot = hit.bot_id;
+    open_session_at(hit.bot_id, hit.session_id, hit.seq, state, client_tx).await;
+}
+
+/// Selects `target_bot` / `target_sid`, subscribes, and jumps to event `seq` with a brief
+/// highlight once the session's events are loaded (search hits, memory fact sources,
+/// message actions).
+pub(super) async fn open_session_at(
+    target_bot: Uuid,
+    target_sid: Uuid,
+    seq: i64,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
     let prev_sid = if state.active_remote.is_none() {
         state.selected_session_id
     } else {
@@ -1102,7 +1114,7 @@ pub(super) async fn open_search_hit(
     state.reveal_session_in_sidebar(target_bot, target_sid);
     state.scroll_offset = 0;
     state.modal = Modal::None;
-    state.request_chat_jump(target_sid, hit.seq);
+    state.request_chat_jump(target_sid, seq);
     unsubscribe_if_leaving(prev_sid, Some(target_sid), client_tx).await;
     if let Some(tx) = client_tx {
         let after_seq = state.last_seq_for_session(target_sid);
