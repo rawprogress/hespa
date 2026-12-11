@@ -32,6 +32,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - **Web PWA**: engine **OpenAI-compatible endpoint** in New Bot and Edit Bot with base URL, masked key (replace or remove) and a searchable model list with capability hints; the composer's model selector lists the endpoint's models.
   - Protocol: `list_endpoint_models` → `endpoint_models`, and `set_bot_api_key`. Endpoint bots do not run in the container sandbox yet.
 
+### Security
+- ACP agents can no longer write outside the session workspace through a dangling symlink: `fs/write_text_file` refuses a path whose last component is an existing (dangling) link and opens the file with `O_NOFOLLOW`. Previously a link inside the workspace pointing to a missing file outside it was written through, creating that file.
+- The Web PWA upload endpoint's `Origin`/`Host` check now rejects authorities with userinfo, a path, query, fragment, whitespace or an unbracketed IPv6 address, like the daemon's WebSocket check; `http://evil.example#.localhost` was read as a loopback origin.
+
+### Fixed
+- Chat bridges no longer panic on `/loop` with an interval token ending in a non-ASCII character (`/loop é check the build`).
+- Knowledge document names ending in a multi-byte character (`😀`) no longer panic the daemon.
+- The demo Mission Control (TUI) lists its rows in a stable order.
+
+### Internal
+- Property tests (`proptest`, dev-only) for the `Origin` guards, all engine stream parsers and JSON-RPC framing (fixture mutations, event serde round trips), the ACP fs jail, daemon path containment (`@file`/`@folder`, deliverables, `channel_send` files, knowledge vault, playbooks), `deliver_to` / `[[routes]]` round trips, config validation and the channel bridges (message splitting, Telegram HTML, commands, button payloads, email, Signal, Matrix). `PROPTEST_CASES` raises the case counts for local runs.
+- TUI render snapshots with `insta` for chat (tool cards, diff, permission prompt), Needs You, Mission Control, quota, bot and endpoint forms, the command menu and palette, and the dark and light theme; review with `cargo insta review` (see CONTRIBUTING).
+- Optional `cargo-fuzz` targets in `fuzz/` (excluded from the workspace and CI) for engine output, `config.toml` and chat commands.
+
 ## [0.5.3] - 2026-12-11
 
 ### Upgrade notes

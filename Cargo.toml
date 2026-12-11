@@ -11,6 +11,8 @@ members = [
     "crates/hespa-tui",
     "crates/hespa-cli",
 ]
+# cargo-fuzz targets (nightly, run by hand); never part of the normal build or CI.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.5.4"
