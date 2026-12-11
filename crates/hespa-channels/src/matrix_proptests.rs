@@ -19,8 +19,22 @@ fn text() -> impl Strategy<Value = String> {
         any::<String>(),
         prop::collection::vec(
             prop::sample::select(vec![
-                "> ", ">", "<@alice:example.org> ", "\n", "\n\n", "a", "**b**", "`c`", "```",
-                "<script>", "&", "😀", "é", "mxc://", "/", "@hespa:example.org",
+                "> ",
+                ">",
+                "<@alice:example.org> ",
+                "\n",
+                "\n\n",
+                "a",
+                "**b**",
+                "`c`",
+                "```",
+                "<script>",
+                "&",
+                "😀",
+                "é",
+                "mxc://",
+                "/",
+                "@hespa:example.org",
             ]),
             0..16
         )

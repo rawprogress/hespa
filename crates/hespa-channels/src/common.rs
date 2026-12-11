@@ -2345,7 +2345,10 @@ mod tests {
         // panicked in `split_at`.
         assert_eq!(parse_duration_token("¡"), None);
         assert_eq!(parse_duration_token("5é"), None);
-        assert_eq!(parse_loop_arg("é check the build").ok().map(|_| ()), Some(()));
+        assert_eq!(
+            parse_loop_arg("é check the build").ok().map(|_| ()),
+            Some(())
+        );
         assert_eq!(parse_duration_token("1d"), Some(86_400));
     }
 

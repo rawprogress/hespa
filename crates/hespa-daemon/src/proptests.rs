@@ -46,21 +46,45 @@ fn jail() -> Jail {
     fs::write(ws.join("notes.md"), "notes").unwrap();
     fs::write(ws.join("a/b/chart.png"), "png").unwrap();
     fs::write(ws.join(".env"), SECRET).unwrap();
-    let link = |target: &Path, name: &str| std::os::unix::fs::symlink(target, ws.join(name)).unwrap();
+    let link =
+        |target: &Path, name: &str| std::os::unix::fs::symlink(target, ws.join(name)).unwrap();
     link(&outside, "dir_out");
     link(&outside.join("secret.pdf"), "file_out.pdf");
     link(&outside.join("missing.pdf"), "dangling.pdf");
     link(&ws.join("a"), "dir_in");
     link(Path::new("a/b/chart.png"), "file_in.png");
     std::os::unix::fs::symlink(Path::new("../../../outside"), ws.join("a/b/up_out")).unwrap();
-    Jail { _tmp: tmp, root, ws }
+    Jail {
+        _tmp: tmp,
+        root,
+        ws,
+    }
 }
 
 fn component() -> impl Strategy<Value = &'static str> {
     prop::sample::select(vec![
-        "..", "..", ".", "", "a", "b", "report.pdf", "notes.md", "chart.png", ".env",
-        "dir_out", "file_out.pdf", "dangling.pdf", "dir_in", "file_in.png", "up_out",
-        "secret.pdf", "secret.md", "sub", "ws", "outside", "~",
+        "..",
+        "..",
+        ".",
+        "",
+        "a",
+        "b",
+        "report.pdf",
+        "notes.md",
+        "chart.png",
+        ".env",
+        "dir_out",
+        "file_out.pdf",
+        "dangling.pdf",
+        "dir_in",
+        "file_in.png",
+        "up_out",
+        "secret.pdf",
+        "secret.md",
+        "sub",
+        "ws",
+        "outside",
+        "~",
     ])
 }
 
@@ -229,14 +253,49 @@ proptest! {
 /// non-ASCII quoted keys and wrongly typed values.
 fn config_toml() -> impl Strategy<Value = String> {
     let header = prop::sample::select(vec![
-        "[[routes]]", "[jobs]", "[telegram]", "[discord]", "[matrix]", "[email]", "[knowledge]",
-        "[notifications]", "[remote]", "[network]", "[[webhooks]]", "[voice]", "[retention]",
-        "[log]", "[engine]", "[tui]", "[\"ünïcödé\"]", "[routes]", "[[jobs]]",
+        "[[routes]]",
+        "[jobs]",
+        "[telegram]",
+        "[discord]",
+        "[matrix]",
+        "[email]",
+        "[knowledge]",
+        "[notifications]",
+        "[remote]",
+        "[network]",
+        "[[webhooks]]",
+        "[voice]",
+        "[retention]",
+        "[log]",
+        "[engine]",
+        "[tui]",
+        "[\"ünïcödé\"]",
+        "[routes]",
+        "[[jobs]]",
     ]);
     let key = prop::sample::select(vec![
-        "config_version", "theme", "daemon_bind", "bots_dir", "channel", "chat", "user", "bot",
-        "inbox", "mirror", "deliver_to", "enabled", "token", "allowed_chats", "vault_path",
-        "routs", "chnnel", "\"😀\"", "\"a.b\"", "x", "max_age_days", "level",
+        "config_version",
+        "theme",
+        "daemon_bind",
+        "bots_dir",
+        "channel",
+        "chat",
+        "user",
+        "bot",
+        "inbox",
+        "mirror",
+        "deliver_to",
+        "enabled",
+        "token",
+        "allowed_chats",
+        "vault_path",
+        "routs",
+        "chnnel",
+        "\"😀\"",
+        "\"a.b\"",
+        "x",
+        "max_age_days",
+        "level",
     ]);
     let value = prop_oneof![
         Just("true".to_owned()),

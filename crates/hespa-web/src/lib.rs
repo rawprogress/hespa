@@ -1940,8 +1940,16 @@ mod origin_proptests {
     fn noisy() -> impl Strategy<Value = String> {
         proptest::collection::vec(
             prop_oneof![
-                Just(':'), Just('/'), Just('['), Just(']'), Just('@'), Just('#'),
-                Just('?'), Just('.'), Just(' '), Just('\t'),
+                Just(':'),
+                Just('/'),
+                Just('['),
+                Just(']'),
+                Just('@'),
+                Just('#'),
+                Just('?'),
+                Just('.'),
+                Just(' '),
+                Just('\t'),
                 proptest::char::range('0', '9'),
                 proptest::char::range('a', 'z'),
                 any::<char>(),

@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hespa_engine::acp::fs::{read_text_file, resolve_read_path, resolve_write_path, write_text_file};
+use hespa_engine::acp::fs::{
+    read_text_file, resolve_read_path, resolve_write_path, write_text_file,
+};
 use proptest::prelude::*;
 use serde_json::json;
 
@@ -36,7 +38,8 @@ fn jail() -> Jail {
     fs::create_dir_all(ws.join("a/b")).unwrap();
     fs::write(ws.join("a/b/file.txt"), "inside").unwrap();
     fs::write(ws.join("top.txt"), "top").unwrap();
-    let link = |target: &Path, name: &str| std::os::unix::fs::symlink(target, ws.join(name)).unwrap();
+    let link =
+        |target: &Path, name: &str| std::os::unix::fs::symlink(target, ws.join(name)).unwrap();
     link(&outside, "dir_out");
     link(&outside.join("secret.txt"), "file_out");
     link(&outside.join("missing.txt"), "dangling_out");
@@ -44,18 +47,27 @@ fn jail() -> Jail {
     link(&ws.join("a"), "dir_in");
     link(Path::new("a/b/file.txt"), "file_in_rel");
     std::os::unix::fs::symlink(Path::new("../../../outside"), ws.join("a/b/up_out")).unwrap();
-    Jail { _tmp: tmp, root, ws }
+    Jail {
+        _tmp: tmp,
+        root,
+        ws,
+    }
 }
 
 /// Recursive listing of everything outside the workspace (path -> contents or link target).
 fn outside_state(root: &Path) -> BTreeMap<PathBuf, String> {
     fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, String>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             let meta = fs::symlink_metadata(&path).unwrap();
             if meta.file_type().is_symlink() {
-                out.insert(path.clone(), format!("-> {}", fs::read_link(&path).unwrap().display()));
+                out.insert(
+                    path.clone(),
+                    format!("-> {}", fs::read_link(&path).unwrap().display()),
+                );
             } else if meta.is_dir() {
                 out.insert(path.clone(), "<dir>".to_owned());
                 walk(&path, out);
@@ -78,9 +90,27 @@ fn outside_state(root: &Path) -> BTreeMap<PathBuf, String> {
 
 fn component() -> impl Strategy<Value = &'static str> {
     prop::sample::select(vec![
-        "..", "..", ".", "", "a", "b", "file.txt", "top.txt", "dir_out", "file_out",
-        "dangling_out", "dangling_deep_out", "dir_in", "file_in_rel", "up_out", "secret.txt",
-        "sub", "new.txt", "new_dir", "ws", "outside",
+        "..",
+        "..",
+        ".",
+        "",
+        "a",
+        "b",
+        "file.txt",
+        "top.txt",
+        "dir_out",
+        "file_out",
+        "dangling_out",
+        "dangling_deep_out",
+        "dir_in",
+        "file_in_rel",
+        "up_out",
+        "secret.txt",
+        "sub",
+        "new.txt",
+        "new_dir",
+        "ws",
+        "outside",
     ])
 }
 
@@ -113,7 +143,10 @@ fn config(cases: u32) -> ProptestConfig {
 }
 
 fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
 }
 
 /// Found by `writes_never_touch_anything_outside`: a write through a dangling symlink
@@ -123,7 +156,10 @@ fn write_through_dangling_symlink_is_refused() {
     let jail = jail();
     let rt = runtime();
     let err = rt
-        .block_on(write_text_file(&jail.ws, &json!({"path": jail.ws.join("dangling_out"), "content": "x"})))
+        .block_on(write_text_file(
+            &jail.ws,
+            &json!({"path": jail.ws.join("dangling_out"), "content": "x"}),
+        ))
         .unwrap_err();
     assert!(err.message.contains("outside"), "{}", err.message);
     assert!(!jail.root.join("outside/missing.txt").exists());

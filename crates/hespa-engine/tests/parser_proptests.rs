@@ -165,8 +165,10 @@ fn corpus() -> &'static Corpus {
     static CORPUS: OnceLock<Corpus> = OnceLock::new();
     CORPUS.get_or_init(|| {
         let claude: Vec<Vec<Value>> = CLAUDE_FIXTURES.iter().map(|f| parse_lines(f)).collect();
-        let codex_app_server: Vec<Vec<Value>> =
-            CODEX_APP_SERVER_FIXTURES.iter().map(|f| parse_lines(f)).collect();
+        let codex_app_server: Vec<Vec<Value>> = CODEX_APP_SERVER_FIXTURES
+            .iter()
+            .map(|f| parse_lines(f))
+            .collect();
         let codex_exec = parse_lines(&CODEX_EXEC_LINES.join("\n"));
         let gemini = parse_lines(&GEMINI_LINES.join("\n"));
         let agy = parse_lines(&AGY_LINES.join("\n"));
@@ -392,7 +394,11 @@ fn assert_events_round_trip(events: &[EventPayload]) -> Result<(), TestCaseError
             serde_json::to_value(event).unwrap(),
             serde_json::to_value(&back).unwrap(),
         );
-        prop_assert!(json_eq(&before, &after), "event changed across serde: {}", text);
+        prop_assert!(
+            json_eq(&before, &after),
+            "event changed across serde: {}",
+            text
+        );
     }
     Ok(())
 }
@@ -401,7 +407,11 @@ fn assert_events_round_trip(events: &[EventPayload]) -> Result<(), TestCaseError
 fn json_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
-            (Some(x), Some(y)) if x.is_finite() && y.is_finite() && (x.fract() != 0.0 || y.fract() != 0.0 || x.abs() > 9.0e15) => {
+            (Some(x), Some(y))
+                if x.is_finite()
+                    && y.is_finite()
+                    && (x.fract() != 0.0 || y.fract() != 0.0 || x.abs() > 9.0e15) =>
+            {
                 (x - y).abs() <= x.abs().max(y.abs()) * 1e-12
             }
             _ => x == y,
@@ -410,14 +420,19 @@ fn json_eq(a: &Value, b: &Value) -> bool {
             x.len() == y.len() && x.iter().zip(y).all(|(x, y)| json_eq(x, y))
         }
         (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| json_eq(v, w)))
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| json_eq(v, w)))
         }
         _ => a == b,
     }
 }
 
 fn values(lines: &[String]) -> Vec<Value> {
-    lines.iter().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    lines
+        .iter()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
 }
 
 /// `cases` unless `PROPTEST_CASES` is set (for longer local runs).

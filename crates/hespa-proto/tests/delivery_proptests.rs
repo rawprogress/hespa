@@ -45,7 +45,10 @@ fn target() -> impl Strategy<Value = DeliveryTarget> {
     prop_oneof![
         Just(DeliveryTarget::Inbox),
         Just(DeliveryTarget::Ntfy),
-        channel().prop_map(|channel| DeliveryTarget::Channel { channel, chat: None }),
+        channel().prop_map(|channel| DeliveryTarget::Channel {
+            channel,
+            chat: None
+        }),
         (channel(), chat()).prop_map(|(c, chat)| DeliveryTarget::channel(c, chat)),
     ]
 }
@@ -65,16 +68,18 @@ fn route() -> impl Strategy<Value = ChannelRoute> {
         any::<bool>(),
         proptest::option::of(any::<bool>()),
     )
-        .prop_map(|(channel, chat, user, bot, session, inbox, mirror, require_mention)| ChannelRoute {
-            channel,
-            chat,
-            user,
-            bot,
-            session,
-            inbox,
-            mirror,
-            require_mention,
-        })
+        .prop_map(
+            |(channel, chat, user, bot, session, inbox, mirror, require_mention)| ChannelRoute {
+                channel,
+                chat,
+                user,
+                bot,
+                session,
+                inbox,
+                mirror,
+                require_mention,
+            },
+        )
 }
 
 fn normalized(mut route: ChannelRoute) -> ChannelRoute {

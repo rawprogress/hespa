@@ -338,7 +338,10 @@ fn expand_playbook_ref(playbooks_root: &Path, spec: &str) -> Option<String> {
     ))
 }
 
-pub(crate) fn resolve_contained_path(workspace_root: &Path, raw_rel: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_contained_path(
+    workspace_root: &Path,
+    raw_rel: &str,
+) -> Result<PathBuf, String> {
     let cleaned = raw_rel.trim();
     if cleaned.is_empty() {
         return Err("empty path".to_owned());

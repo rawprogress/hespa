@@ -247,8 +247,17 @@ mod proptests {
     fn noisy() -> impl Strategy<Value = String> {
         proptest::collection::vec(
             prop_oneof![
-                Just(':'), Just('/'), Just('['), Just(']'), Just('@'), Just('#'),
-                Just('?'), Just('.'), Just(' '), Just('\t'), Just('%'),
+                Just(':'),
+                Just('/'),
+                Just('['),
+                Just(']'),
+                Just('@'),
+                Just('#'),
+                Just('?'),
+                Just('.'),
+                Just(' '),
+                Just('\t'),
+                Just('%'),
                 proptest::char::range('0', '9'),
                 proptest::char::range('a', 'z'),
                 any::<char>(),
@@ -259,7 +268,9 @@ mod proptests {
     }
 
     fn bare(host: &str) -> String {
-        host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase()
     }
 
     proptest! {
