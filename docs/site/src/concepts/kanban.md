@@ -11,6 +11,14 @@ daemon dispatches ready tasks to their bots, each in its own
 `blocked` and `archived`. `planned` holds the tasks of an epic plan until it is approved. A task becomes ready when all its parent tasks are done, so a board can be a
 dependency graph (DAG).
 
+Moving a running card to another column (or deleting it) stops its turn and its goal.
+`todo` and `ready` start it again (a worktree task continues in its existing worktree with
+its earlier changes); `blocked` parks it until you move it back. A turn that ends without
+completing, handing off or blocking the task (and without a goal that keeps it going)
+moves the card to `blocked` with a note, so it never sits in `running` with nothing
+working on it. A reviewer that finishes without a verdict leaves the card in `review` and
+puts it under *Needs you*.
+
 ```bash
 hespa kanban create "Implement cache layer" --body "Add an LRU cache with unit tests" \
   --bot coder --reviewer reviewer --worktree --goal --gate "cargo test"

@@ -66,7 +66,7 @@ Talk to your bots from Telegram, Discord, Slack, Matrix, Signal or email: send p
 
    The same key exists under `[discord]` and `[slack]`. The bridges log a warning at startup when a shared chat is allowed without `allowed_user_ids`.
 
-5. **Check the bridges.** `hespa channels` (TUI `/channels`, Web "Channels" dialog at `/channels`) shows each channel's state (not configured, starting, connected, degraded, failed), the account it runs as, allowlist size, routes, pending outbound messages and the last inbound message. `hespa doctor` lists them too.
+6. **Check the bridges.** `hespa channels` (TUI `/channels`, Web "Channels" dialog at `/channels`) shows each channel's state (not configured, starting, connected, degraded, failed), the account it runs as, allowlist size, routes, pending outbound messages and the last inbound message. `hespa doctor` lists them too.
 
 Voice notes and audio files are transcribed with the shared [voice](voice.md) module before the bot sees them; the chat gets a `Heard: …` echo first.
 
