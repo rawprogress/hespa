@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { handleMarkdownCopyClick, summarizeToolInput } from "@/lib/format";
 import { renderMarkdown } from "@/lib/markdown";
+import { useExitList } from "@/lib/motion";
 import {
   DEFAULT_PLAN_FEEDBACK,
   describeSuggestions,
@@ -31,9 +32,12 @@ const ACTION = "h-9 sm:h-8";
  * questions, `ExitPlanMode` plan reviews) plus recently withdrawn ones, pinned above the
  * composer.
  */
+const permKey = (p: PendingPermission) => p.request_id;
+
 export function PromptStack() {
   const { pendingPermissions, withdrawnPermissions } = useHespa();
-  if (pendingPermissions.length === 0 && withdrawnPermissions.length === 0) return null;
+  const pending = useExitList(pendingPermissions, permKey, 260);
+  if (pending.length === 0 && withdrawnPermissions.length === 0) return null;
   return (
     // Same column as the timeline and composer: padding outside the 780px measure.
     <div className="max-h-[65dvh] w-full overflow-y-auto px-3 pb-2 sm:px-8">
@@ -41,8 +45,18 @@ export function PromptStack() {
         {withdrawnPermissions.map((w) => (
           <WithdrawnCard key={w.request_id} perm={w} />
         ))}
-        {pendingPermissions.map((p) => (
-          <PromptCard key={p.request_id} perm={p} />
+        {pending.map(({ key, item, leaving }) => (
+          // Arrives with one soft glow; once answered it folds away while the rest move up.
+          <div
+            key={key}
+            className={cn("hespa-collapsible", !leaving && "hespa-enter")}
+            data-open={leaving ? undefined : ""}
+            inert={leaving || undefined}
+          >
+            <div className="hespa-attention rounded-xl">
+              <PromptCard perm={item} />
+            </div>
+          </div>
         ))}
       </div>
     </div>

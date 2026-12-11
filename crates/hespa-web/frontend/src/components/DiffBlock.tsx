@@ -57,7 +57,7 @@ export const FileDiffView = React.memo(function FileDiffView({
           <span className="shrink-0 tabular-nums text-destructive">-{stats.del}</span>
         </div>
       )}
-      <div className="diff-block" data-testid="diff-block">
+      <div className="diff-block hespa-reveal" data-testid="diff-block">
         {diff.lines.length === 0 ? (
           <div className="diff-line ctx">
             <span className="diff-sign"> </span>

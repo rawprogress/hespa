@@ -44,6 +44,7 @@ import type {
   ReasoningEffort,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { usePresence } from "@/lib/motion";
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
@@ -166,6 +167,7 @@ export function Composer({
     activeRemote?.sessionId && (activeRemote.status === "running" || isStreaming)
   );
   const isRunning = isLocalRunning || isRemoteRunning;
+  const stop = usePresence(isRunning, 150);
 
   const activeGoal =
     activeSessionId && !activeRoom && !activeRemote ? goalsBySession[activeSessionId] || null : null;
@@ -203,8 +205,16 @@ export function Composer({
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    // Measure at `auto`, then animate from the old height to the new one (see
+    // `.hespa-autogrow`), so the composer grows and shrinks smoothly.
+    const prev = el.style.height;
+    el.style.transition = "none";
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+    const next = `${Math.min(el.scrollHeight, 132)}px`;
+    el.style.height = prev;
+    void el.offsetHeight;
+    el.style.transition = "";
+    el.style.height = next;
   }, [text]);
 
   // Slash popup matching
@@ -826,7 +836,7 @@ export function Composer({
                 <div
                   key={att.id}
                   className={cn(
-                    "flex items-center gap-2 rounded-lg border border-border bg-background px-2 py-1 text-xs",
+                    "hespa-pop flex items-center gap-2 rounded-lg border border-border bg-background px-2 py-1 text-xs",
                     att.uploading && "opacity-70 border-dashed"
                   )}
                 >
@@ -899,7 +909,7 @@ export function Composer({
             aria-label={placeholder}
             enterKeyHint={touchInput ? "enter" : "send"}
             autoCapitalize="sentences"
-            className="block max-h-[180px] min-h-[28px] w-full resize-none bg-transparent px-2 pb-1 pt-1.5 text-base text-foreground placeholder:text-subtle-foreground focus:outline-none focus-visible:outline-none disabled:opacity-50"
+            className="hespa-autogrow block max-h-[180px] min-h-[28px] w-full resize-none bg-transparent px-2 pb-1 pt-1.5 text-base text-foreground placeholder:text-subtle-foreground focus:outline-none focus-visible:outline-none disabled:opacity-50"
           />
 
           {/* Single-row footer bar — never wraps Send onto a second row */}
@@ -1013,13 +1023,15 @@ export function Composer({
 
             <div className="flex shrink-0 items-center gap-1.5">
               {!activeRoom && <BackgroundTasksChip />}
-              {isRunning && (
+              {stop.mounted && (
                 <Button
                   variant="secondary"
                   size="sm"
                   onClick={interruptActive}
                   title="Stop the running turn (Esc)"
-                  className="h-9 rounded-full sm:h-8"
+                  data-state={stop.state}
+                  inert={stop.state === "closed" || undefined}
+                  className="hespa-swap h-9 rounded-full sm:h-8"
                 >
                   <Square className="h-3 w-3 fill-current" />
                   Stop
@@ -1037,7 +1049,8 @@ export function Composer({
                 {attachments.some((a) => a.uploading) ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <ArrowUp className="h-4 w-4" strokeWidth={2.25} />
+                  // Re-keyed when the button turns ready, so the arrow pops in.
+                  <ArrowUp key={isReady ? "ready" : "idle"} className={cn("h-4 w-4", isReady && "hespa-pop")} strokeWidth={2.25} />
                 )}
               </Button>
             </div>

@@ -30,9 +30,11 @@ import {
   XCircle,
 } from "lucide-react";
 import { ToolDiffs } from "@/components/DiffBlock";
+import { Collapsible } from "@/components/motion/Collapsible";
 import { diffStats, toolFileDiffs } from "@/lib/diff";
 import { lastUserSeq } from "@/lib/messageActions";
 import { HespaMark } from "@/components/HespaMark";
+import { BotAvatar } from "@/components/BotAvatar";
 import { PromptStack } from "@/components/PromptCards";
 import { TaskStatusIcon, statusTextClass, useNowTicker } from "@/components/BackgroundTasks";
 import { Badge } from "@/components/ui/badge";
@@ -74,6 +76,7 @@ import type {
   TurnUsage,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { prefersReducedMotion, usePresence } from "@/lib/motion";
 import { pickJumpTarget } from "@/lib/router";
 import { jumpHistoryLoad } from "@/lib/history";
 import { attachmentUrl, baseName, deliverableUrl } from "@/lib/timelineImages";
@@ -87,6 +90,9 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
     [item.tool_name, item.input, item.result]
   );
   const stats = useMemo(() => (diffs.length ? diffStats(diffs) : null), [diffs]);
+  // A call that finishes while on screen morphs its icon (check draws, error shakes);
+  // calls loaded from history just show their state.
+  const settled = useSettled(hasResult);
 
   return (
     <div
@@ -111,9 +117,9 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
         {!hasResult ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-signal" />
         ) : item.is_error ? (
-          <X className="h-3.5 w-3.5 shrink-0 text-destructive" />
+          <X className={cn("h-3.5 w-3.5 shrink-0 text-destructive", settled && "hespa-shake")} />
         ) : (
-          <Check className="h-3.5 w-3.5 shrink-0 text-subtle-foreground" />
+          <Check className={cn("h-3.5 w-3.5 shrink-0 text-subtle-foreground", settled && "hespa-draw")} />
         )}
         <span className="shrink-0 font-medium text-foreground">{item.tool_name}</span>
         {summary && (
@@ -141,8 +147,7 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
         </div>
       ) : null}
 
-      {open && (
-        <div className="space-y-3 border-t border-border p-3">
+      <Collapsible open={open} innerClassName="space-y-3 border-t border-border p-3">
           {diffs.length > 0 ? (
             <ToolDiffs diffs={diffs} />
           ) : item.input != null ? (
@@ -169,11 +174,16 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
               </pre>
             </div>
           )}
-        </div>
-      )}
+      </Collapsible>
     </div>
   );
 });
+
+/** True once `done` flips from false to true while mounted (not when mounted done). */
+function useSettled(done: boolean): boolean {
+  const [startedPending] = useState(!done);
+  return startedPending && done;
+}
 
 const ThoughtCard = React.memo(function ThoughtCard({
   text,
@@ -194,7 +204,7 @@ const ThoughtCard = React.memo(function ThoughtCard({
         className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2.5 text-left text-sm text-subtle-foreground transition-colors duration-100 hover:bg-accent hover:text-muted-foreground cursor-pointer sm:min-h-7"
       >
         <Brain aria-hidden className={cn("h-3.5 w-3.5", streaming && "hespa-live-dot text-signal")} />
-        <span>
+        <span className={cn(streaming && "hespa-text-shimmer")}>
           {streaming ? "Thinking…" : durationMs ? `Thought for ${formatDuration(durationMs)}` : "Thought"}
         </span>
         <ChevronRight
@@ -202,11 +212,11 @@ const ThoughtCard = React.memo(function ThoughtCard({
           className={cn("h-3 w-3 transition-transform duration-150", open && "rotate-90")}
         />
       </button>
-      {open && (
+      <Collapsible open={open}>
         <div className="ml-4 mt-1 border-l-2 border-border py-0.5 pl-4 text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
           {text}
         </div>
-      )}
+      </Collapsible>
     </div>
   );
 });
@@ -363,8 +373,7 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
         </div>
       ) : null}
 
-      {open && (
-        <div className="space-y-3 border-t border-border p-3">
+      <Collapsible open={open} innerClassName="space-y-3 border-t border-border p-3">
           {input.prompt && (
             <div className="space-y-1">
               <div className="font-mono text-2xs font-medium text-muted-foreground">Prompt</div>
@@ -432,8 +441,7 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
               output · {finished.output_file}
             </div>
           )}
-        </div>
-      )}
+      </Collapsible>
     </div>
   );
 });
@@ -519,6 +527,16 @@ const ToolImageStrip = React.memo(function ToolImageStrip({ images }: { images: 
 });
 
 /** Engine checklist (TodoWrite / TaskCreate / Codex plan) that updates in place per turn. */
+/** A task's status icon; a task completed while on screen draws its check. */
+function TaskIcon({ status }: { status: TaskListItem["status"] }) {
+  const drew = useSettled(status === "completed");
+  if (status === "completed")
+    return <CheckCircle2 className={cn("mt-[3px] h-3.5 w-3.5 shrink-0 text-success", drew && "hespa-draw")} aria-hidden />;
+  if (status === "in_progress")
+    return <Loader2 className="mt-[3px] h-3.5 w-3.5 shrink-0 animate-spin text-signal" aria-hidden />;
+  return <Circle className="mt-[3px] h-3.5 w-3.5 shrink-0 text-subtle-foreground" aria-hidden />;
+}
+
 const TaskListCard = React.memo(function TaskListCard({ items }: { items: TaskListItem[] }) {
   const done = items.filter((i) => i.status === "completed").length;
   return (
@@ -531,8 +549,8 @@ const TaskListCard = React.memo(function TaskListCard({ items }: { items: TaskLi
         </span>
         <span aria-hidden className="relative h-1 w-14 overflow-hidden rounded-full bg-border">
           <span
-            className="absolute inset-y-0 left-0 rounded-full bg-success transition-[width] duration-300"
-            style={{ width: `${items.length ? (done / items.length) * 100 : 0}%` }}
+            className="absolute inset-0 origin-left rounded-full bg-success transition-transform duration-500 ease-[var(--ease-out)]"
+            style={{ transform: `scaleX(${items.length ? done / items.length : 0})` }}
           />
         </span>
       </div>
@@ -542,13 +560,7 @@ const TaskListCard = React.memo(function TaskListCard({ items }: { items: TaskLi
             item.status === "in_progress" && item.active_form ? item.active_form : item.content;
           return (
             <li key={idx} className="flex items-start gap-2">
-              {item.status === "completed" ? (
-                <CheckCircle2 className="mt-[3px] h-3.5 w-3.5 shrink-0 text-success" aria-hidden />
-              ) : item.status === "in_progress" ? (
-                <Loader2 className="mt-[3px] h-3.5 w-3.5 shrink-0 animate-spin text-signal" aria-hidden />
-              ) : (
-                <Circle className="mt-[3px] h-3.5 w-3.5 shrink-0 text-subtle-foreground" aria-hidden />
-              )}
+              <TaskIcon status={item.status} />
               <span
                 className={cn(
                   "min-w-0 break-words",
@@ -749,7 +761,12 @@ function MessageActionBar({
       className={cn("-mx-1 flex min-h-8 flex-wrap items-center gap-0.5 sm:min-h-7", align === "end" && "flex-row-reverse")}
     >
       {meta}
-      <span className="touch-visible flex items-center gap-0.5 opacity-100 transition-opacity duration-150 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+      <span
+        className={cn(
+          "touch-visible flex items-center gap-0.5 opacity-100 transition-[opacity,transform] duration-200 ease-[var(--ease-out)] sm:opacity-0 sm:group-hover:translate-x-0 sm:group-hover:opacity-100 sm:group-focus-within:translate-x-0 sm:group-focus-within:opacity-100",
+          align === "end" ? "sm:translate-x-1" : "sm:-translate-x-1"
+        )}
+      >
       <button
         type="button"
         onClick={handleCopy}
@@ -808,6 +825,38 @@ function MessageActionBar({
   );
 }
 
+/**
+ * While text streams in, the characters added by the latest chunk fade in where they land
+ * (the tail of the last text nodes is wrapped in a `.hespa-chunk` span after each render).
+ */
+function useChunkFade(ref: React.RefObject<HTMLDivElement | null>, html: string, active: boolean) {
+  const prevLen = useRef(0);
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const total = root.textContent?.length ?? 0;
+    const added = total - prevLen.current;
+    prevLen.current = total;
+    if (!active || added <= 0 || added > 600 || prefersReducedMotion()) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+    let left = added;
+    for (let i = nodes.length - 1; i >= 0 && left > 0; i--) {
+      const node = nodes[i];
+      const len = node.data.length;
+      if (!len) continue;
+      const take = Math.min(left, len);
+      left -= take;
+      const tail = take === len ? node : node.splitText(len - take);
+      const span = document.createElement("span");
+      span.className = "hespa-chunk";
+      tail.replaceWith(span);
+      span.appendChild(tail);
+    }
+  }, [ref, html, active]);
+}
+
 const AssistantMessage = React.memo(function AssistantMessage({
   text,
   seq,
@@ -818,10 +867,13 @@ const AssistantMessage = React.memo(function AssistantMessage({
   streaming?: boolean;
 }) {
   const renderedHtml = useMemo(() => renderMarkdown(text), [text]);
+  const mdRef = useRef<HTMLDivElement | null>(null);
+  useChunkFade(mdRef, renderedHtml, Boolean(streaming));
 
   return (
-    <div className="group flex flex-col gap-1.5">
+    <div className={cn("group flex flex-col gap-1.5", streaming && "hespa-fade")}>
       <div
+        ref={mdRef}
         className={cn("hespa-md", streaming && "hespa-streaming")}
         dangerouslySetInnerHTML={{ __html: renderedHtml }}
       />
@@ -1201,6 +1253,48 @@ const USER_SCROLL_MS = 600;
 /** Keys that scroll the timeline when it has focus. */
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
+/** Kinds that arrive through the streaming tail (already faded in there). */
+const STREAMED_KINDS = new Set<TimelineItem["kind"]>(["assistant", "thinking"]);
+
+/**
+ * Which rows just arrived live (and should rise in): ids first seen after the view has
+ * settled, a few at a time. History loads, view switches and rows the virtualizer mounts
+ * while scrolling do not animate.
+ */
+interface ArrivalState {
+  view: string | null | undefined;
+  seen: Set<string>;
+  fresh: Map<string, number>;
+  readyAt: number;
+}
+
+function trackArrivals(r: ArrivalState, viewKey: string | null, items: TimelineItem[]): (item: TimelineItem) => boolean {
+  const now = performance.now();
+  if (r.view !== viewKey) {
+    r.view = viewKey;
+    r.seen = new Set();
+    r.fresh = new Map();
+    r.readyAt = now + 800;
+  }
+  const newIds: string[] = [];
+  for (const it of items) if (!r.seen.has(it.id)) newIds.push(it.id);
+  const animate = now >= r.readyAt && newIds.length <= 4;
+  for (const id of newIds) {
+    r.seen.add(id);
+    if (animate) r.fresh.set(id, now);
+  }
+  return (item) => {
+    if (STREAMED_KINDS.has(item.kind)) return false;
+    const t = r.fresh.get(item.id);
+    return t !== undefined && now - t < 500;
+  };
+}
+
+function useArrivals(viewKey: string | null, items: TimelineItem[]): (item: TimelineItem) => boolean {
+  const st = useRef<ArrivalState>({ view: undefined, seen: new Set(), fresh: new Map(), readyAt: 0 });
+  return trackArrivals(st.current, viewKey, items);
+}
+
 export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: string) => void }) {
   const {
     bots,
@@ -1268,7 +1362,9 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
       : null;
   /** The loaded window does not reach the live tail (a window around an older message). */
   const detached = Boolean(pagedWindow?.hasNewer);
+  const latest = usePresence(showJump || detached, 160);
   const renderable = useMemo(() => timelineItems.filter(isRenderedItem), [timelineItems]);
+  const arrived = useArrivals(viewKey, renderable);
   // Once a view is virtualized it stays so (switching modes would jump the scroll position).
   if (!activeRoom && (renderable.length > VIRTUALIZE_AT || pagedWindow?.hasOlder)) {
     virtualViewRef.current = viewKey;
@@ -1567,7 +1663,7 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
             ) : !activeBot && !activeRemote ? (
               /* No bots / guided onboarding with engine readiness */
               <div className="mx-auto mt-16 flex w-full max-w-xl flex-col items-center gap-5 text-center">
-                <div className="grid h-14 w-14 place-items-center rounded-2xl border border-border bg-card text-foreground shadow-sm">
+                <div className="hespa-float grid h-14 w-14 place-items-center rounded-2xl border border-border bg-card text-foreground shadow-sm">
                   <HespaMark className="h-9 w-9" />
                 </div>
                 <div className="space-y-2">
@@ -1595,11 +1691,8 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
             ) : isEmptySession && activeBot && activeSession ? (
               /* Empty local session quick actions */
               <div className="mx-auto mt-[12vh] flex max-w-lg flex-col items-center gap-3 text-center">
-                <span
-                  aria-hidden
-                  className="mb-1 grid h-11 w-11 place-items-center rounded-xl border border-border bg-card text-base font-semibold text-muted-foreground shadow-xs"
-                >
-                  {activeBot.name.trim().slice(0, 1).toUpperCase()}
+                <span aria-hidden className="hespa-float mb-1">
+                  <BotAvatar name={activeBot.name} className="h-11 w-11 rounded-xl text-base" />
                 </span>
                 <h2 className="text-lg font-semibold text-foreground">
                   {activeBot.name} / {activeSession.title || "Main"}
@@ -1688,7 +1781,11 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
                           data-index={row.index}
                           data-tl-id={item.id}
                           ref={virtualizer.measureElement}
-                          className={cn("absolute left-0 top-0 flex w-full flex-col", rowGap(renderable[row.index - 1], item))}
+                          className={cn(
+                            "absolute left-0 top-0 flex w-full flex-col",
+                            rowGap(renderable[row.index - 1], item),
+                            arrived(item) && "hespa-rise"
+                          )}
                           style={{
                             transform: `translateY(${row.start - virtualizer.options.scrollMargin}px)`,
                           }}
@@ -1704,7 +1801,7 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
                     <div
                       key={item.id}
                       data-tl-id={item.id}
-                      className={cn("flex flex-col", rowGap(renderable[idx - 1], item))}
+                      className={cn("flex flex-col", rowGap(renderable[idx - 1], item), arrived(item) && "hespa-rise")}
                     >
                       <TimelineRow item={item} />
                     </div>
@@ -1740,12 +1837,14 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
         </div>
 
         {/* Floating Jump-to-Latest Button */}
-        {(showJump || detached) && (
+        {latest.mounted && (
           <button
             type="button"
             data-testid="timeline-latest"
             onClick={jumpToLatest}
-            className="hespa-toast absolute bottom-3 left-1/2 z-20 inline-flex h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-popover pl-3 pr-3.5 text-xs font-medium text-foreground shadow-md hover:bg-accent cursor-pointer sm:h-8"
+            data-state={latest.state}
+            inert={latest.state === "closed" || undefined}
+            className="hespa-latest absolute bottom-3 left-1/2 z-20 inline-flex h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-popover pl-3 pr-3.5 text-xs font-medium text-foreground shadow-md hover:bg-accent cursor-pointer sm:h-8"
           >
             <ArrowDown className="h-3.5 w-3.5" />
             Latest
