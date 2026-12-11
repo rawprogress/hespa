@@ -10,25 +10,25 @@ expression: "text(W, H, &state)"
    │ Main ◆                  │                                                                                         │
    └ ⎇ sqlite-fts5-bench ✓ 1 │  ◆ architect   claude   HH:MM                                                           │
    └ ws-auth-audit ⏸ ⏵2      │                                                                                         │
-  ⠋ ops              codex 2 │    ▎ Verification complete                                                              │
-  ● research             ag╭  New Bot  ─────────────────────────────────────────────────────╮                          ┃
-  ● coder                ac│                                                                │ concurrency.             ┃
-  ● local                ac│ ▎ Name           ▏                                             │                          ┃
-                           │                                                                │                          ┃
-                           │   Workspace      /demo/bots/bot                                │                          ┃
-                           │                                                                │                          ┃
-                           │   Engine         ◀ Claude Code ▶                               │                          ┃
-                           │                                                                │                          ┃
-                           │   Persona                                                      │                          ┃
-                           │                                                                │                          ┃
-                           │   Model          ◀ default ▶                                   │                          ┃
-                           │                                                                │                          ┃
-                           │   Rights         ◀ bypassPermissions ▶                         │                          ┃
-                           │                                                                │                          ┃
-                           │  Tab next   ←/→ select   Enter create   Ctrl+E endpoint bot   E│                          ┃
-                           │                                                                │                          ┃
-                           ╰────────────────────────────────────────────────────────────────╯                          ┃
-                             │                                                                                         ┃
+  ⠋ ops              code╭  New Bot  ─────────────────────────────────────────────────────────╮                        │
+  ● research             │                                                                    │                        ┃
+  ● coder                │ ▎ Name           ▏                                                 │oncurrency.             ┃
+  ● local                │                                                                    │                        ┃
+                         │   Workspace      /demo/bots/bot                                    │                        ┃
+                         │                                                                    │                        ┃
+                         │   Engine         ◀ Claude Code ▶                                   │                        ┃
+                         │    ✓ ready                                                         │                        ┃
+                         │                                                                    │                        ┃
+                         │   Persona                                                          │                        ┃
+                         │                                                                    │                        ┃
+                         │   Model          ◀ default ▶                                       │                        ┃
+                         │                                                                    │                        ┃
+                         │   Permissions    ◀ Autonomous (bypass) · default ▶                 │                        ┃
+                         │    Runs shell commands, edits files and uses the network without   │                        ┃
+                         │    asking you.                                                     │                        ┃
+                         │                                                                    │                        ┃
+                         │  Tab next   ←/→ select   Enter create   Ctrl+E endpoint bot   Esc c│                        ┃
+                         ╰────────────────────────────────────────────────────────────────────╯                        ┃
 ─────────────────────────────│╭ Permission · Write ────────────────────────────────────────────────────── Tab to focus ╮
   WORKSPACE                  ││ Cargo.toml                                                                             │
   Needs you 13  Running 9    ││ [y] Allow once   [a] Always: auto-accept edits   [n] Reject                            │

@@ -10,10 +10,11 @@ expression: "text(W, H, &state)"
    │ Main ◆                  │                                                                                         │
    └ ⎇ sqlite-fts5-bench ✓ 1 │  ◆ architect   claude   HH:MM                                                           │
    └ ws-auth-audit ⏸ ⏵2      │                                                                                         │
-  ⠋ ops              c╭  Edit Endpoint Bot  ─────────────────────────────────────────────────────╮                     │
-  ● research          │                                                                          │                     ┃
-  ● coder             │  local                                                                   │urrency.             ┃
-  ● local             │                                                                          │                     ┃
+  ⠋ ops              codex 2 │    ▎ Verification complete                                                              │
+  ● research          ╭  Edit Endpoint Bot  ─────────────────────────────────────────────────────╮                     ┃
+  ● coder             │                                                                          │urrency.             ┃
+  ● local             │  local                                                                   │                     ┃
+                      │                                                                          │                     ┃
                       │ ▎ Base URL       http://localhost:11434/v1▏                              │                     ┃
                       │                                                                          │                     ┃
                       │   API key        none · type to replace                                  │                     ┃
@@ -22,12 +23,11 @@ expression: "text(W, H, &state)"
                       │   Model          demo-coder-large                                        │                     ┃
                       │                                                                          │                     ┃
                       │                                                                          │                     ┃
-                      │   Rights         ◀ bypassPermissions ▶                                   │                     ┃
+                      │   Permissions    ◀ Autonomous (bypass) · default ▶                       │                     ┃
+                      │    Runs shell commands, edits files and uses the network without         │                     ┃
+                      │    asking you.                                                           │                     ┃
                       │                                                                          │                     ┃
                       │  Tab next   Enter on Model: pick   Ctrl+R refresh   Enter save   Esc canc│                     ┃
-                      │                                                                          │                     ┃
-                      │                                                                          │                     ┃
-                      │                                                                          │                     ┃
                       ╰──────────────────────────────────────────────────────────────────────────╯                     ┃
 ─────────────────────────────│╭ Permission · Write ────────────────────────────────────────────────────── Tab to focus ╮
   WORKSPACE                  ││ Cargo.toml                                                                             │

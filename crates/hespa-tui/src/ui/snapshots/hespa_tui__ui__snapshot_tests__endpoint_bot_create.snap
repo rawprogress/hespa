@@ -8,12 +8,14 @@ expression: "text(W, H, &state)"
   AGENTS  5                  │    │ ▸ ✓ Bash · cargo test --workspace                                                  │
 ▎ ◆ architect       claude 1 │    │ ▸ ✓ Edit · crates/hespa-daemon/src/server.rs                                       │
    │ Main ◆                  │                                                                                         │
-   └ ⎇ sqlite-fts5-ben╭  New Endpoint Bot · OpenAI-compatible  ──────────────────────────────────╮                     │
-   └ ws-auth-audit ⏸ ⏵│                                                                          │                     │
-  ⠋ ops              c│ ▎ Name           venice▏                                                 │                     │
+   └ ⎇ sqlite-fts5-bench ✓ 1 │  ◆ architect   claude   HH:MM                                                           │
+   └ ws-auth-audit ⏸ ⏵2      │                                                                                         │
+  ⠋ ops              c╭  New Endpoint Bot · OpenAI-compatible  ──────────────────────────────────╮                     │
   ● research          │                                                                          │                     ┃
-  ● coder             │   Workspace      /demo/bots/venice                                       │urrency.             ┃
+  ● coder             │ ▎ Name           venice▏                                                 │urrency.             ┃
   ● local             │                                                                          │                     ┃
+                      │   Workspace      /demo/bots/venice                                       │                     ┃
+                      │                                                                          │                     ┃
                       │   Base URL       https://api.example.com/v1                              │                     ┃
                       │                                                                          │                     ┃
                       │   API key                                                                │                     ┃
@@ -22,15 +24,13 @@ expression: "text(W, H, &state)"
                       │   Model          Enter to pick from the endpoint                         │                     ┃
                       │                                                                          │                     ┃
                       │                                                                          │                     ┃
-                      │   Rights         ◀ bypassPermissions ▶                                   │                     ┃
+                      │   Permissions    ◀ Autonomous (bypass) · default ▶                       │                     ┃
+                      │    Runs shell commands, edits files and uses the network without         │                     ┃
+                      │    asking you.                                                           │                     ┃
                       │                                                                          │                     ┃
                       │  Tab next   Enter on Model: pick   Ctrl+R refresh   Enter create   Esc ca│                     ┃
-                      │                                                                          │                     ┃
-                      │                                                                          │                     ┃
-                      │                                                                          │                     ┃
-                      │                                                                          │                     ┃
-──────────────────────│                                                                          │─────── Tab to focus ╮
-  WORKSPACE           ╰──────────────────────────────────────────────────────────────────────────╯                     │
+──────────────────────╰──────────────────────────────────────────────────────────────────────────╯─────── Tab to focus ╮
+  WORKSPACE                  ││ Cargo.toml                                                                             │
   Needs you 13  Running 9    ││ [y] Allow once   [a] Always: auto-accept edits   [n] Reject                            │
   Chat          Kanban 8     │╰────────────────────────────────────────────────────────────────────────────────────────╯
   Playbooks     Memory       │  claude-opus-5-5  ·  effort: high  ·  manual  ·  queue   Ctrl+L · Ctrl+G · Shift+Tab · Ct

@@ -8,29 +8,29 @@ expression: "text(W, H, &state)"
   AGENTS  5                  │    │ ▸ ✓ Bash · cargo test --workspace                                                  │
 ▎ ◆ architect       claude 1 │    │ ▸ ✓ Edit · crates/hespa-daemon/src/server.rs                                       │
    │ Main ◆                  │                                                                                         │
-   └ ⎇ sqlite-fts5-bench ✓ 1 │  ◆ architect   claude   HH:MM                                                           │
-   └ ws-auth-audit ⏸ ⏵2    ╭  Edit Bot  ────────────────────────────────────────────────────╮                          │
-  ⠋ ops              codex │                                                                │                          │
-  ● research             ag│  architect                                                     │                          ┃
-  ● coder                ac│                                                                │ concurrency.             ┃
-  ● local                ac│ ▎ Engine         ◀ Claude Code ▶                               │                          ┃
-                           │                                                                │                          ┃
-                           │   Persona        Principal Rust systems engineer               │                          ┃
-                           │                                                                │                          ┃
-                           │   Model          ◀ Claude Opus 5.5 ▶                           │                          ┃
-                           │                                                                │                          ┃
-                           │   Effort         ◀ high ▶                                      │                          ┃
-                           │                                                                │                          ┃
-                           │   Rights         ◀ manual ▶                                    │                          ┃
-                           │                                                                │                          ┃
-                           │   Sandbox        ◀ docker ▶                                    │                          ┃
-                           │                                                                │                          ┃
-                           │   Network        ◀ none (--network none) ▶                     │                          ┃
-                           │                                                                │                          ┃
-                           │  Tab next   ←/→ select   Enter save   Esc cancel               │                          ┃
-                           │                                                                │                          ┃
-───────────────────────────╰────────────────────────────────────────────────────────────────╯──────────── Tab to focus ╮
-  WORKSPACE                  ││ Cargo.toml                                                                             │
+   └ ⎇ sqlite-fts5-bench ╭  Edit Bot  ────────────────────────────────────────────────────────╮                        │
+   └ ws-auth-audit ⏸ ⏵2  │                                                                    │                        │
+  ⠋ ops              code│  architect                                                         │                        │
+  ● research             │                                                                    │                        ┃
+  ● coder                │ ▎ Engine         ◀ Claude Code ▶                                   │oncurrency.             ┃
+  ● local                │    ✓ ready                                                         │                        ┃
+                         │                                                                    │                        ┃
+                         │   Persona        Principal Rust systems engineer                   │                        ┃
+                         │                                                                    │                        ┃
+                         │   Model          ◀ Claude Opus 5.5 ▶                               │                        ┃
+                         │                                                                    │                        ┃
+                         │   Effort         ◀ high ▶                                          │                        ┃
+                         │                                                                    │                        ┃
+                         │   Permissions    ◀ Ask first (manual) ▶                            │                        ┃
+                         │    Asks you before every shell command, file edit or other risky   │                        ┃
+                         │    action.                                                         │                        ┃
+                         │                                                                    │                        ┃
+                         │   Sandbox        ◀ docker ▶                                        │                        ┃
+                         │                                                                    │                        ┃
+                         │   Network        ◀ none (--network none) ▶                         │                        ┃
+                         │                                                                    │                        ┃
+─────────────────────────│  Tab next   ←/→ select   Enter save   Esc cancel                   │────────── Tab to focus ╮
+  WORKSPACE              ╰────────────────────────────────────────────────────────────────────╯                        │
   Needs you 13  Running 9    ││ [y] Allow once   [a] Always: auto-accept edits   [n] Reject                            │
   Chat          Kanban 8     │╰────────────────────────────────────────────────────────────────────────────────────────╯
   Playbooks     Memory       │  claude-opus-5-5  ·  effort: high  ·  manual  ·  queue   Ctrl+L · Ctrl+G · Shift+Tab · Ct
